@@ -20,7 +20,7 @@ export function balanceUnits(amount: string): bigint {
   return BigInt(whole + fraction.padEnd(4, "0"));
 }
 
-function formatBalance(units: bigint): string {
+export function formatBalance(units: bigint): string {
   const negative = units < BigInt(0);
   const digits = (negative ? -units : units).toString().padStart(5, "0");
   if (digits.length > 18) throw new DecisionError("The resulting balance is outside the supported range.");
