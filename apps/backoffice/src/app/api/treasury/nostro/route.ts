@@ -1,8 +1,8 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
 import { requirePermission } from "@/lib/auth/permissions";
-import { db, nostroAccounts } from "@pangea/db";
-import { eq, count } from "drizzle-orm";
+import { nextReference, db, nostroAccounts } from "@pangea/db";
+import { eq } from "drizzle-orm";
 import { ok, unauthorized, err } from "@/lib/api/response";
 import { randomUUID } from "crypto";
 import { writeAuditLog } from "@/lib/audit/audit.service";
@@ -46,12 +46,7 @@ export async function POST(req: NextRequest) {
     return err("bankName, bankCountry, and currency are required");
   }
 
-  const [{ total }] = await db
-    .select({ total: count() })
-    .from(nostroAccounts)
-    .where(eq(nostroAccounts.tenantId, tenantId));
-
-  const accountRef = `NOS-${String(total + 1).padStart(6, "0")}`;
+  const accountRef = await nextReference("NOS");
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   await (db.insert(nostroAccounts) as any).values({

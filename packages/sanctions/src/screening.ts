@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto";
-import { and, count, desc, eq, inArray, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
 import {
+  nextReference,
   db,
   customers,
   beneficiaries,
@@ -267,30 +268,19 @@ async function raiseAlert(target: Target, resultId: string, status: ScreeningOut
     })),
   });
 
-  // Same sequential reference scheme as alerts raised elsewhere; retry if
-  // another alert took the number first.
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const [{ total }] = await db.select({ total: count() }).from(complianceAlerts)
-      .where(eq(complianceAlerts.tenantId, target.tenantId));
-    const alertRef = `ALT-${String(total + 1 + attempt).padStart(6, "0")}`;
-    try {
-      await db.insert(complianceAlerts).values({
-        id:             randomUUID(),
-        tenantId:       target.tenantId,
-        alertRef,
-        customerId:     target.customerId,
-        ruleCode:       SANCTIONS_ALERT_RULE,
-        ruleName:       target.beneficiaryId ? "Possible sanctions match: beneficiary" : "Possible sanctions match: customer",
-        severity:       status === "match" ? "critical" : "high",
-        status:         "open",
-        triggerDetails: details,
-      });
-      return alertRef;
-    } catch (e) {
-      if ((e as { code?: string }).code !== "ER_DUP_ENTRY") throw e;
-    }
-  }
-  throw new Error("Could not allocate a compliance alert reference");
+  const alertRef = await nextReference("ALT");
+  await db.insert(complianceAlerts).values({
+    id:             randomUUID(),
+    tenantId:       target.tenantId,
+    alertRef,
+    customerId:     target.customerId,
+    ruleCode:       SANCTIONS_ALERT_RULE,
+    ruleName:       target.beneficiaryId ? "Possible sanctions match: beneficiary" : "Possible sanctions match: customer",
+    severity:       status === "match" ? "critical" : "high",
+    status:         "open",
+    triggerDetails: details,
+  });
+  return alertRef;
 }
 
 // ---------------------------------------------------------------------------

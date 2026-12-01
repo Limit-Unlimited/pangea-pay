@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
 import { requirePermission } from "@/lib/auth/permissions";
-import { db, journalEntries, journalLines, chartOfAccounts, transactions } from "@pangea/db";
+import { nextReference, db, journalEntries, journalLines, chartOfAccounts, transactions } from "@pangea/db";
 import { eq, and, inArray, desc, count } from "drizzle-orm";
 import { ok, unauthorized, err, notFound } from "@/lib/api/response";
 import { randomUUID } from "crypto";
@@ -89,12 +89,7 @@ export async function POST(req: NextRequest) {
     if (ownedAccounts.length !== accountIds.length) return notFound("Account");
   }
 
-  const [{ total }] = await db
-    .select({ total: count() })
-    .from(journalEntries)
-    .where(eq(journalEntries.tenantId, tenantId));
-
-  const entryRef = `JNL-${String(total + 1).padStart(6, "0")}`;
+  const entryRef = await nextReference("JNL");
   const entryId  = randomUUID();
   const now      = new Date();
 

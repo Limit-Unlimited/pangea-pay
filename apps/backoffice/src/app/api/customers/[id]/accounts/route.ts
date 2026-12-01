@@ -3,7 +3,7 @@ import { z } from "zod";
 import { eq, and, desc } from "drizzle-orm";
 import { auth } from "@/auth";
 import { requirePermission } from "@/lib/auth/permissions";
-import { db, customers, accounts } from "@pangea/db";
+import { nextReference, db, customers, accounts } from "@pangea/db";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized, notFound } from "@/lib/api/response";
 
@@ -64,14 +64,7 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   const { currency, accountType, notes } = parsed.data;
 
-  // Generate account number
-  const existing = await db
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(eq(accounts.tenantId, session.user.tenantId));
-
-  const seq = String(existing.length + 1).padStart(6, "0");
-  const accountNumber = `ACC-${seq}`;
+  const accountNumber = await nextReference("ACC");
 
   const newAccount = {
     tenantId:         session.user.tenantId,

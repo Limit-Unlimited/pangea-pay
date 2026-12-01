@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq, and } from "drizzle-orm";
 import { randomUUID } from "crypto";
-import { db, webUsers, customers, accounts, beneficiaries, transactions, transactionStatusHistory, fxQuotes } from "@pangea/db";
+import { nextReference, db, webUsers, customers, accounts, beneficiaries, transactions, transactionStatusHistory, fxQuotes } from "@pangea/db";
 import { checkPaymentScreening } from "@pangea/sanctions";
 import { auth } from "@/auth";
 import { ok, err, unauthorized } from "@/lib/api/response";
@@ -19,16 +19,6 @@ const schema = z.object({
   purposeCode:   z.string().max(50).optional(),
   customerRef:   z.string().max(100).optional(),
 });
-
-// Sequence-based reference generator
-async function generateTxnRef(tenantId: string): Promise<string> {
-  const existing = await db
-    .select({ id: transactions.id })
-    .from(transactions)
-    .where(eq(transactions.tenantId, tenantId));
-  const seq = String(existing.length + 1).padStart(6, "0");
-  return `TXN-${seq}`;
-}
 
 // POST /api/payments — initiate a payment
 /** Records a payment created on hold for sanctions screening, with its first status entry. */
@@ -125,7 +115,7 @@ export async function POST(req: NextRequest) {
       return err("Currency mismatch with destination account", 422);
     }
 
-    const referenceNumber = await generateTxnRef(webUser.tenantId);
+    const referenceNumber = await nextReference("TXN");
     const providerRef     = `INT-${referenceNumber.replace("TXN-", "")}`;
 
     // Held: record the transfer without moving money. Releasing it in the
@@ -247,7 +237,7 @@ export async function POST(req: NextRequest) {
     receiveCurrency  = beneficiary.currency;
   }
 
-  const referenceNumber = await generateTxnRef(webUser.tenantId);
+  const referenceNumber = await nextReference("TXN");
   const providerRef     = `MOCK-${referenceNumber.replace("TXN-", "")}`;
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

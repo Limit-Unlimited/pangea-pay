@@ -1,8 +1,8 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
 import { requirePermission } from "@/lib/auth/permissions";
-import { db, prefundingRecords, nostroAccounts } from "@pangea/db";
-import { eq, and, count, desc } from "drizzle-orm";
+import { nextReference, db, prefundingRecords, nostroAccounts } from "@pangea/db";
+import { eq, and, desc } from "drizzle-orm";
 import { ok, unauthorized, err, notFound } from "@/lib/api/response";
 import { randomUUID } from "crypto";
 import { writeAuditLog } from "@/lib/audit/audit.service";
@@ -65,12 +65,7 @@ export async function POST(req: NextRequest) {
 
   if (!account || account.tenantId !== tenantId) return notFound("Nostro account");
 
-  const [{ total }] = await db
-    .select({ total: count() })
-    .from(prefundingRecords)
-    .where(eq(prefundingRecords.tenantId, tenantId));
-
-  const prefundRef = `PF-${String(total + 1).padStart(6, "0")}`;
+  const prefundRef = await nextReference("PF");
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   await (db.insert(prefundingRecords) as any).values({

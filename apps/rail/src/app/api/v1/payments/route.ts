@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { db, customers, beneficiaries, fxQuotes, transactions, transactionStatusHistory } from "@pangea/db";
+import { nextReference, db, customers, beneficiaries, fxQuotes, transactions, transactionStatusHistory } from "@pangea/db";
 import { eq, and } from "drizzle-orm";
 import { checkPaymentScreening } from "@pangea/sanctions";
 import { requireAuth } from "@/lib/auth";
@@ -29,15 +29,6 @@ const schema = z.object({
   senderGender:     z.enum(["M", "F", "N"]).optional(),
   senderOccupation: z.string().max(150).optional(),
 });
-
-async function generateTxnRef(tenantId: string): Promise<string> {
-  const existing = await db
-    .select({ id: transactions.id })
-    .from(transactions)
-    .where(eq(transactions.tenantId, tenantId));
-  const seq = String(existing.length + 1).padStart(6, "0");
-  return `TXN-${seq}`;
-}
 
 // POST /api/v1/payments — submit a payment
 export async function POST(req: NextRequest) {
@@ -126,7 +117,7 @@ export async function POST(req: NextRequest) {
     receiveCurrency = beneficiary.currency;
   }
 
-  const referenceNumber = await generateTxnRef(ctx.tenantId);
+  const referenceNumber = await nextReference("TXN");
   const txnId           = randomUUID();
 
   // The provider actually configured for this deployment. "mock" keeps its

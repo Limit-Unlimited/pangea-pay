@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
 import { requirePermission } from "@/lib/auth/permissions";
-import { db, complianceAlerts, customers, transactions } from "@pangea/db";
+import { nextReference, db, complianceAlerts, customers, transactions } from "@pangea/db";
 import { eq, and, desc, like, or, count } from "drizzle-orm";
 import { ok, unauthorized, notFound } from "@/lib/api/response";
 import { randomUUID } from "crypto";
@@ -93,13 +93,7 @@ export async function POST(req: NextRequest) {
     if (!transaction) return notFound("Transaction");
   }
 
-  // Generate sequential ref
-  const [{ total }] = await db
-    .select({ total: count() })
-    .from(complianceAlerts)
-    .where(eq(complianceAlerts.tenantId, tenantId));
-
-  const alertRef = `ALT-${String(total + 1).padStart(6, "0")}`;
+  const alertRef = await nextReference("ALT");
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   await (db.insert(complianceAlerts) as any).values({

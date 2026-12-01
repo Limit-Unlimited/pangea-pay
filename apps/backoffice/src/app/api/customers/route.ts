@@ -4,7 +4,7 @@ import { eq, and, like, desc, count, sql, or } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { auth } from "@/auth";
 import { requirePermission } from "@/lib/auth/permissions";
-import { db, customers, tenants } from "@pangea/db";
+import { nextReference, db, customers, tenants } from "@pangea/db";
 import { screenAutomatically } from "@pangea/sanctions";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized } from "@/lib/api/response";
@@ -126,16 +126,7 @@ export async function POST(req: NextRequest) {
     return err("Legal entity name is required for business customers.");
   }
 
-  // Generate sequential customer ref
-  const [{ maxRef }] = await db
-    .select({ maxRef: sql<string>`MAX(customer_ref)` })
-    .from(customers)
-    .where(eq(customers.tenantId, session.user.tenantId));
-
-  const nextNum = maxRef
-    ? parseInt(maxRef.replace(/\D/g, ""), 10) + 1
-    : 1;
-  const customerRef = `CUST-${String(nextNum).padStart(6, "0")}`;
+  const customerRef = await nextReference("CUST");
 
   const customerId = randomUUID();
   await (db.insert(customers) as any).values({

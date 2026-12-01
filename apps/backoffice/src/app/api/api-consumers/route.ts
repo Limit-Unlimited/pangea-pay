@@ -1,12 +1,12 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { eq, and, desc, sql, count } from "drizzle-orm";
+import { eq, and, desc, count } from "drizzle-orm";
 import { randomBytes } from "crypto";
 import { randomUUID } from "crypto";
 import bcrypt from "bcryptjs";
 import { auth } from "@/auth";
 import { requirePermission } from "@/lib/auth/permissions";
-import { db, apiConsumers } from "@pangea/db";
+import { nextReference, db, apiConsumers } from "@pangea/db";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized } from "@/lib/api/response";
 
@@ -77,14 +77,7 @@ export async function POST(req: NextRequest) {
 
   const d = parsed.data;
 
-  // Generate sequential consumerRef
-  const [{ maxRef }] = await db
-    .select({ maxRef: sql<string>`MAX(consumer_ref)` })
-    .from(apiConsumers)
-    .where(eq(apiConsumers.tenantId, session.user.tenantId));
-
-  const nextNum    = maxRef ? parseInt(maxRef.replace(/\D/g, ""), 10) + 1 : 1;
-  const consumerRef = `CON-${String(nextNum).padStart(6, "0")}`;
+  const consumerRef = await nextReference("CON");
 
   // Generate client credentials
   const clientId     = `pgn_${randomUUID().replace(/-/g, "")}`;

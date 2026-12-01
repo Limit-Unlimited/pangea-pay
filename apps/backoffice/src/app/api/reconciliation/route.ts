@@ -3,7 +3,7 @@ import { eq, and, desc, sql, count } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { auth } from "@/auth";
 import { requirePermission } from "@/lib/auth/permissions";
-import { db, reconciliationUploads, reconciliationItems, transactions } from "@pangea/db";
+import { nextReference, db, reconciliationUploads, reconciliationItems, transactions } from "@pangea/db";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized } from "@/lib/api/response";
 
@@ -91,14 +91,7 @@ export async function POST(req: NextRequest) {
 
   if (rows.length === 0) return err("CSV file is empty or has no data rows");
 
-  // Generate uploadRef
-  const [{ maxRef }] = await db
-    .select({ maxRef: sql<string>`MAX(upload_ref)` })
-    .from(reconciliationUploads)
-    .where(eq(reconciliationUploads.tenantId, session.user.tenantId));
-
-  const nextNum   = maxRef ? parseInt(maxRef.replace(/\D/g, ""), 10) + 1 : 1;
-  const uploadRef = `REC-${String(nextNum).padStart(6, "0")}`;
+  const uploadRef = await nextReference("REC");
   const uploadId  = randomUUID();
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

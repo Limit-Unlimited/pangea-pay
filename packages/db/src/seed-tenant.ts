@@ -20,12 +20,13 @@
 
 import "dotenv/config";
 import { db } from "./client";
+import { nextReference } from "./references";
 import {
   tenants, users, roles, userRoles,
   permissions, rolePermissions,
   apiConsumers, countries, currencies,
 } from "./schema";
-import { eq, and, sql } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import bcrypt from "bcryptjs";
 import { randomBytes } from "crypto";
 
@@ -205,13 +206,7 @@ async function main() {
   console.log("  → API consumer…");
   const consumerId = uuid();
 
-  // consumerRef is globally unique (not scoped per tenant) — compute the next
-  // value against the whole table, not just this tenant's rows.
-  const [{ maxRef }] = await db
-    .select({ maxRef: sql<string | null>`MAX(consumer_ref)` })
-    .from(apiConsumers);
-  const nextConsumerNum = maxRef ? parseInt(maxRef.replace(/\D/g, ""), 10) + 1 : 1;
-  const consumerRef     = `CON-${String(nextConsumerNum).padStart(6, "0")}`;
+  const consumerRef = await nextReference("CON");
 
   const clientId       = `pgn_${crypto.randomUUID().replace(/-/g, "")}`;
   const rawSecret      = randomBytes(32).toString("hex");

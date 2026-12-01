@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
 import { requirePermission } from "@/lib/auth/permissions";
-import { db, complianceCases, customers, users } from "@pangea/db";
+import { nextReference, db, complianceCases, customers, users } from "@pangea/db";
 import { eq, and, desc, like, or, count } from "drizzle-orm";
 import { ok, unauthorized, err, notFound } from "@/lib/api/response";
 import { randomUUID } from "crypto";
@@ -96,12 +96,7 @@ export async function POST(req: NextRequest) {
     if (!assignee) return notFound("Assignee");
   }
 
-  const [{ total }] = await db
-    .select({ total: count() })
-    .from(complianceCases)
-    .where(eq(complianceCases.tenantId, tenantId));
-
-  const caseRef = `CASE-${String(total + 1).padStart(6, "0")}`;
+  const caseRef = await nextReference("CASE");
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   await (db.insert(complianceCases) as any).values({
