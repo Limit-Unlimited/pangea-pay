@@ -3,6 +3,7 @@ import { eq, and, desc, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { db, accounts, customers } from "@pangea/db";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { ok, err, unauthorized } from "@/lib/api/response";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 
@@ -10,6 +11,8 @@ import { writeAuditLog } from "@/lib/audit/audit.service";
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "customers.read");
+  if (denied) return denied;
 
   const { searchParams } = new URL(req.url);
   const statusFilter = searchParams.get("status") || "pending";
@@ -78,6 +81,8 @@ const patchSchema = z.object({
 export async function PATCH(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "customers.edit");
+  if (denied) return denied;
 
   const { searchParams } = new URL(req.url);
   const accountId = searchParams.get("id");

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { eq, and, like, desc, count, sql, or } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, customers, tenants } from "@pangea/db";
 import { screenAutomatically } from "@pangea/sanctions";
 import { writeAuditLog } from "@/lib/audit/audit.service";
@@ -45,6 +46,8 @@ const createSchema = z.object({
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "customers.read");
+  if (denied) return denied;
 
   const { searchParams } = req.nextUrl;
   const page    = Math.max(1, Number(searchParams.get("page") ?? 1));
@@ -107,6 +110,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "customers.edit");
+  if (denied) return denied;
 
   const body = await req.json().catch(() => null);
   const parsed = createSchema.safeParse(body);

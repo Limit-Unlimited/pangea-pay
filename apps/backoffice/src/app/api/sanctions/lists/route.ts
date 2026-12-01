@@ -1,5 +1,6 @@
 import { asc } from "drizzle-orm";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, sanctionLists } from "@pangea/db";
 import { ensureLists, listHealth } from "@pangea/sanctions";
 import { ok, unauthorized } from "@/lib/api/response";
@@ -9,6 +10,8 @@ import { canManageSanctions } from "@/lib/sanctions/access";
 export async function GET() {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.read");
+  if (denied) return denied;
 
   await ensureLists();
   const lists = await db.select().from(sanctionLists).orderBy(asc(sanctionLists.jurisdiction), asc(sanctionLists.name));

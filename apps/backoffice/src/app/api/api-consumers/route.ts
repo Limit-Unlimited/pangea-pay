@@ -5,6 +5,7 @@ import { randomBytes } from "crypto";
 import { randomUUID } from "crypto";
 import bcrypt from "bcryptjs";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, apiConsumers } from "@pangea/db";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized } from "@/lib/api/response";
@@ -22,6 +23,8 @@ const createSchema = z.object({
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "config.read");
+  if (denied) return denied;
 
   const { searchParams } = req.nextUrl;
   const page   = Math.max(1, Number(searchParams.get("page") ?? 1));
@@ -65,6 +68,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "config.manage");
+  if (denied) return denied;
 
   const body = await req.json().catch(() => null);
   const parsed = createSchema.safeParse(body);

@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, complianceCases, complianceCaseNotes } from "@pangea/db";
 import { eq, and } from "drizzle-orm";
 import { ok, unauthorized, notFound, err } from "@/lib/api/response";
@@ -12,6 +13,8 @@ export async function POST(
 ) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.manage");
+  if (denied) return denied;
 
   const { id } = await params;
   const tenantId = (session.user as { tenantId?: string }).tenantId ?? "";

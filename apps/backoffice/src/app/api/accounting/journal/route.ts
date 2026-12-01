@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, journalEntries, journalLines, chartOfAccounts, transactions } from "@pangea/db";
 import { eq, and, inArray, desc, count } from "drizzle-orm";
 import { ok, unauthorized, err, notFound } from "@/lib/api/response";
@@ -17,6 +18,8 @@ type JournalLineInput = {
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "accounting.read");
+  if (denied) return denied;
 
   const tenantId = (session.user as { tenantId?: string }).tenantId ?? "";
   const { searchParams } = new URL(req.url);
@@ -44,6 +47,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "accounting.manage");
+  if (denied) return denied;
 
   const tenantId = (session.user as { tenantId?: string }).tenantId ?? "";
   const body = await req.json() as {

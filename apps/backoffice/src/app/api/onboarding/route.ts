@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { eq, and, desc, count, or } from "drizzle-orm";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, customers } from "@pangea/db";
 import { ok, unauthorized } from "@/lib/api/response";
 
@@ -8,6 +9,8 @@ import { ok, unauthorized } from "@/lib/api/response";
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "customers.read");
+  if (denied) return denied;
 
   const { searchParams } = req.nextUrl;
   const page           = Math.max(1, Number(searchParams.get("page") ?? 1));

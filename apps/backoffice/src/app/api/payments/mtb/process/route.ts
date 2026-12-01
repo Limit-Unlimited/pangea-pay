@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db, transactions, transactionStatusHistory, customers, beneficiaries } from "@pangea/db";
 import { eq, and } from "drizzle-orm";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { getPayoutAdapter } from "@/lib/payout/mock.adapter";
 import type { SubmitPaymentInput } from "@/lib/payout/mock.adapter";
 import { queueWebhookForAll } from "@/lib/webhook-enqueue";
@@ -216,6 +217,8 @@ export async function POST(req: NextRequest) {
 
   const session = await auth();
   if (!session?.user) return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
+  const denied = await requirePermission(session, "payments.approve");
+  if (denied) return denied;
 
   const result = await processTenant(session.user.tenantId);
   return NextResponse.json(result);

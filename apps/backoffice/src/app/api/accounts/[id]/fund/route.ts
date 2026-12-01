@@ -4,6 +4,7 @@ import { eq, and } from "drizzle-orm";
 import { db, accounts, nostroAccounts, nostroEntries } from "@pangea/db";
 import { randomUUID } from "crypto";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { ok, err, unauthorized, notFound } from "@/lib/api/response";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 
@@ -22,6 +23,8 @@ export async function POST(
 ) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "wallets.manage");
+  if (denied) return denied;
 
   const tenantId = (session.user as { tenantId?: string }).tenantId ?? "";
   const { id } = await params;

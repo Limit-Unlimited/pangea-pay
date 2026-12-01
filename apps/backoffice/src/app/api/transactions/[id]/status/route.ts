@@ -4,6 +4,7 @@ import { db, transactions, transactionStatusHistory, customers, webUsers, accoun
 import { checkPaymentScreening, isSanctionsHold } from "@pangea/sanctions";
 import { eq, and } from "drizzle-orm";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { ok, err, unauthorized } from "@/lib/api/response";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { getPayoutAdapter } from "@/lib/payout/mock.adapter";
@@ -86,6 +87,8 @@ async function settleHeldInternalTransfer(txn: typeof transactions.$inferSelect)
 export async function PATCH(req: NextRequest, { params }: Params) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, ["payments.approve", "payments.cancel"]);
+  if (denied) return denied;
 
   const { id } = await params;
 
@@ -94,6 +97,12 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   if (!parsed.success) return err(parsed.error.issues[0]?.message ?? "Invalid request");
 
   const { action, reason } = parsed.data;
+  const actionDenied = await requirePermission(session,
+    action === "release" || action === "complete" || action === "process"
+      ? "payments.approve"
+      : "payments.cancel",
+  );
+  if (actionDenied) return actionDenied;
 
   const [txn] = await db
     .select()

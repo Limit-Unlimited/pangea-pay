@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { eq, and, desc, sql, count } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, reconciliationUploads, reconciliationItems, transactions } from "@pangea/db";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized } from "@/lib/api/response";
@@ -46,6 +47,8 @@ async function autoMatch(
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "accounting.read");
+  if (denied) return denied;
 
   const { searchParams } = req.nextUrl;
   const page  = Math.max(1, Number(searchParams.get("page") ?? 1));
@@ -70,6 +73,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "accounting.manage");
+  if (denied) return denied;
 
   const formData = await req.formData().catch(() => null);
   if (!formData) return err("Multipart form data required");

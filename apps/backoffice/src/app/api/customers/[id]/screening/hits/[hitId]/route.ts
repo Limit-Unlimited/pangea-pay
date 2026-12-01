@@ -3,6 +3,7 @@ import { z } from "zod";
 import { eq, and } from "drizzle-orm";
 import { db, customers } from "@pangea/db";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { decideHit, ScreeningError } from "@pangea/sanctions";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized, notFound } from "@/lib/api/response";
@@ -18,6 +19,8 @@ type Params = { params: Promise<{ id: string; hitId: string }> };
 export async function PATCH(req: NextRequest, { params }: Params) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.manage");
+  if (denied) return denied;
 
   const { id, hitId } = await params;
 

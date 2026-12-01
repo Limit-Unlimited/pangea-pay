@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq, and, desc, inArray } from "drizzle-orm";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, customers, beneficiaries, customerScreeningResults, sanctionScreeningHits, sanctionLists, users } from "@pangea/db";
 import { screenCustomer, screenBeneficiary, ScreeningError } from "@pangea/sanctions";
 import { writeAuditLog } from "@/lib/audit/audit.service";
@@ -29,6 +30,8 @@ function parseJson(value: string | null) {
 export async function GET(_req: NextRequest, { params }: Params) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.read");
+  if (denied) return denied;
 
   const { id } = await params;
 
@@ -94,6 +97,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
 export async function POST(req: NextRequest, { params }: Params) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.manage");
+  if (denied) return denied;
 
   const { id } = await params;
 

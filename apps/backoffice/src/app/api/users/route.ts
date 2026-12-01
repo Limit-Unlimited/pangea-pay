@@ -1,9 +1,10 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { eq, and, like, desc, count, sql } from "drizzle-orm";
+import { eq, and, desc, count, sql } from "drizzle-orm";
 import { randomBytes, randomUUID } from "crypto";
 import { auth } from "@/auth";
-import { db, users, userRoles, roles } from "@pangea/db";
+import { requirePermission, requireAssignableRole } from "@/lib/auth/permissions";
+import { db, users, userRoles } from "@pangea/db";
 import { hashPassword } from "@/lib/auth/password";
 import { sendUserInvitationEmail } from "@/lib/email/mailer";
 import { writeAuditLog } from "@/lib/audit/audit.service";
@@ -22,6 +23,8 @@ const inviteSchema = z.object({
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "users.read");
+  if (denied) return denied;
 
   const { searchParams } = req.nextUrl;
   const page   = Math.max(1, Number(searchParams.get("page")  ?? 1));
@@ -67,18 +70,17 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "users.invite");
+  if (denied) return denied;
+
+  const assignmentDenied = await requirePermission(session, "roles.assign");
+  if (assignmentDenied) return assignmentDenied;
 
   const body = await req.json().catch(() => null);
   const parsed = inviteSchema.safeParse(body);
   if (!parsed.success) return err(parsed.error.issues[0]?.message ?? "Invalid request");
 
   const { email, firstName, lastName, jobTitle, department, roleId } = parsed.data;
-
-  // Check role belongs to this tenant
-  const [role] = await db.select({ id: roles.id }).from(roles)
-    .where(and(eq(roles.id, roleId), eq(roles.tenantId, session.user.tenantId), eq(roles.status, "active")))
-    .limit(1);
-  if (!role) return err("Role not found", 404);
 
   // Check email not already registered
   const [existing] = await db.select({ id: users.id }).from(users).where(and(eq(users.email, email.toLowerCase()), eq(users.tenantId, session.user.tenantId))).limit(1);
@@ -90,18 +92,32 @@ export async function POST(req: NextRequest) {
 
   const userId = randomUUID();
   try {
-    await db.insert(users).values({
-      id:          userId,
-      tenantId:    session.user.tenantId,
-      email:       email.toLowerCase(),
-      firstName,
-      lastName,
-      jobTitle:    jobTitle ?? null,
-      department:  department ?? null,
-      status:      "invited",
-      passwordHash,
-      invitedAt:   new Date(),
+    const roleDenied = await db.transaction(async (tx) => {
+      const denied = await requireAssignableRole(session, roleId, tx);
+      if (denied) return denied;
+
+      await tx.insert(users).values({
+        id:          userId,
+        tenantId:    session.user.tenantId,
+        email:       email.toLowerCase(),
+        firstName,
+        lastName,
+        jobTitle:    jobTitle ?? null,
+        department:  department ?? null,
+        status:      "invited",
+        passwordHash,
+        invitedAt:   new Date(),
+      });
+
+      await tx.insert(userRoles).values({
+        userId,
+        roleId,
+        tenantId:   session.user.tenantId,
+        assignedBy: session.user.id,
+      });
+      return null;
     });
+    if (roleDenied) return roleDenied;
   } catch (error) {
     if ((error as { code?: string }).code === "ER_DUP_ENTRY" ||
         (error as { cause?: { code?: string } }).cause?.code === "ER_DUP_ENTRY") {
@@ -109,13 +125,6 @@ export async function POST(req: NextRequest) {
     }
     throw error;
   }
-
-  await db.insert(userRoles).values({
-    userId,
-    roleId:     role.id,
-    tenantId:   session.user.tenantId,
-    assignedBy: session.user.id,
-  });
 
   const baseUrl = process.env.NEXTAUTH_URL ?? "http://localhost:3000";
   const activationUrl = `${baseUrl}/change-password`;

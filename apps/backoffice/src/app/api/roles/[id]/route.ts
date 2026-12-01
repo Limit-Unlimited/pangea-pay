@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq, and, inArray } from "drizzle-orm";
 import { auth } from "@/auth";
+import { requirePermission, requireGrantablePermissions } from "@/lib/auth/permissions";
 import { db, roles, rolePermissions, permissions } from "@pangea/db";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized, notFound, forbidden } from "@/lib/api/response";
@@ -18,6 +19,8 @@ const updateSchema = z.object({
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "roles.read");
+  if (denied) return denied;
 
   const { id } = await params;
 
@@ -42,15 +45,10 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "roles.manage");
+  if (denied) return denied;
 
   const { id } = await params;
-
-  const [role] = await db.select().from(roles)
-    .where(and(eq(roles.id, id), eq(roles.tenantId, session.user.tenantId)))
-    .limit(1);
-
-  if (!role) return notFound("Role");
-  if (role.isSystem) return forbidden(); // System roles cannot be modified via API
 
   const body = await req.json().catch(() => null);
   const parsed = updateSchema.safeParse(body);
@@ -64,20 +62,44 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (fields.isPrivileged !== undefined) updateFields.isPrivileged = fields.isPrivileged;
   if (fields.status       !== undefined) updateFields.status       = fields.status;
 
-  if (Object.keys(updateFields).length > 0) {
-    await db.update(roles).set({ ...updateFields, updatedAt: new Date() } as any).where(and(eq(roles.id, id), eq(roles.tenantId, session.user.tenantId)));
-  }
+  const updateDenied = await db.transaction(async (tx) => {
+    const [role] = await tx.select().from(roles)
+      .where(and(eq(roles.id, id), eq(roles.tenantId, session.user.tenantId)))
+      .limit(1)
+      .for("update");
 
-  if (permissionIds !== undefined) {
-    await db.delete(rolePermissions).where(and(
-      eq(rolePermissions.roleId, id),
-      inArray(rolePermissions.roleId, db.select({ id: roles.id }).from(roles)
-        .where(eq(roles.tenantId, session.user.tenantId))),
-    ));
-    if (permissionIds.length > 0) {
-      await db.insert(rolePermissions).values(permissionIds.map((permissionId) => ({ roleId: id, permissionId })));
+    if (!role) return notFound("Role");
+    if (role.isSystem) return forbidden(); // System roles cannot be modified via API
+
+    if (permissionIds !== undefined || (fields.status === "active" && role.status === "inactive")) {
+      const current = await tx.select({ id: rolePermissions.permissionId }).from(rolePermissions)
+        .where(eq(rolePermissions.roleId, id));
+      const currentIds = new Set(current.map(({ id }) => id));
+      const activating = fields.status === "active" && role.status === "inactive";
+      const addedIds = activating
+        ? permissionIds ?? [...currentIds]
+        : (permissionIds ?? []).filter((permissionId) => !currentIds.has(permissionId));
+      const grantDenied = await requireGrantablePermissions(session, addedIds, tx);
+      if (grantDenied) return grantDenied;
     }
-  }
+
+    if (Object.keys(updateFields).length > 0) {
+      await tx.update(roles).set({ ...updateFields, updatedAt: new Date() } as any).where(and(eq(roles.id, id), eq(roles.tenantId, session.user.tenantId)));
+    }
+
+    if (permissionIds !== undefined) {
+      await tx.delete(rolePermissions).where(and(
+        eq(rolePermissions.roleId, id),
+        inArray(rolePermissions.roleId, tx.select({ id: roles.id }).from(roles)
+          .where(eq(roles.tenantId, session.user.tenantId))),
+      ));
+      if (permissionIds.length > 0) {
+        await tx.insert(rolePermissions).values(permissionIds.map((permissionId) => ({ roleId: id, permissionId })));
+      }
+    }
+    return null;
+  });
+  if (updateDenied) return updateDenied;
 
   await writeAuditLog({
     actorId: session.user.id, actorEmail: session.user.email, tenantId: session.user.tenantId,
@@ -94,6 +116,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
 export async function DELETE(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "roles.manage");
+  if (denied) return denied;
 
   const { id } = await params;
 

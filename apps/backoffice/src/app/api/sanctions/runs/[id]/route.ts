@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { and, asc, count, eq, like, or, type SQL } from "drizzle-orm";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, sanctionLists, sanctionListRuns, sanctionEntryChanges, users } from "@pangea/db";
 import { ok, unauthorized, notFound } from "@/lib/api/response";
 
@@ -19,6 +20,8 @@ function parseJson(value: string | null) {
 export async function GET(req: NextRequest, { params }: Params) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.read");
+  if (denied) return denied;
 
   const { id } = await params;
   const [run] = await db

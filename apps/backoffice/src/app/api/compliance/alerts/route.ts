@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, complianceAlerts, customers, transactions } from "@pangea/db";
 import { eq, and, desc, like, or, count } from "drizzle-orm";
 import { ok, unauthorized, notFound } from "@/lib/api/response";
@@ -9,6 +10,8 @@ import { writeAuditLog } from "@/lib/audit/audit.service";
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.read");
+  if (denied) return denied;
 
   const { searchParams } = new URL(req.url);
   const status    = searchParams.get("status") ?? "";
@@ -65,6 +68,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.manage");
+  if (denied) return denied;
 
   const tenantId = (session.user as { tenantId?: string }).tenantId ?? "";
   const body = await req.json() as {

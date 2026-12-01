@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { and, count, desc, eq, type SQL } from "drizzle-orm";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, sanctionLists, sanctionListRuns, users } from "@pangea/db";
 import { ok, unauthorized } from "@/lib/api/response";
 
@@ -11,6 +12,8 @@ type RunStatus = (typeof STATUSES)[number];
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.read");
+  if (denied) return denied;
 
   const { searchParams } = new URL(req.url);
   const listCode = searchParams.get("list") ?? "";
