@@ -12,8 +12,29 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
-  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription,
 } from "@/components/ui/dialog";
+
+type PendingRequest = {
+  id: string;
+  requestRef: string;
+  accountNumber: string;
+  requesterName: string;
+  requestedAt: string;
+  kind: "fund" | "adjust";
+  direction: "credit" | "debit";
+  amount: string;
+  currency: string;
+  reason: string;
+  nostroRef: string | null;
+  valueDate: string | null;
+  reference: string | null;
+  isOwnRequest: boolean;
+};
+
+type ApprovalList = { data: PendingRequest[]; canManage: boolean };
+const DECISION_LABELS = { approve: "Approve", reject: "Reject", cancel: "Cancel request" } as const;
+type DecisionAction = keyof typeof DECISION_LABELS;
 
 type Account = {
   id: string;
@@ -80,6 +101,56 @@ export default function AccountsPage() {
   const [fundError, setFundError]     = useState("");
   const [nostros, setNostros]         = useState<NostroAccount[]>([]);
 
+  const [approvals, setApprovals] = useState<ApprovalList | null>(null);
+  const [approvalsError, setApprovalsError] = useState("");
+  const [decision, setDecision] = useState<{ request: PendingRequest; action: DecisionAction } | null>(null);
+  const [decisionNote, setDecisionNote] = useState("");
+  const [decisionError, setDecisionError] = useState("");
+  const [deciding, setDeciding] = useState(false);
+
+  const loadApprovals = useCallback(async () => {
+    setApprovalsError("");
+    try {
+      const res = await fetch("/api/balance-changes?status=pending");
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error ?? "Could not load pending approvals.");
+      setApprovals(json);
+    } catch (error) {
+      setApprovalsError(error instanceof Error ? error.message : "Could not load pending approvals.");
+    }
+  }, []);
+
+  useEffect(() => { void loadApprovals(); }, [loadApprovals]);
+
+  function openDecision(request: PendingRequest, action: DecisionAction) {
+    setDecision({ request, action });
+    setDecisionNote("");
+    setDecisionError("");
+  }
+
+  async function handleDecision(e: React.FormEvent) {
+    e.preventDefault();
+    if (!decision || deciding) return;
+    setDeciding(true);
+    setDecisionError("");
+    try {
+      const res = await fetch(`/api/balance-changes/${decision.request.id}/${decision.action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ note: decisionNote }),
+      });
+      const json = await res.json();
+      if (res.status === 409) void loadApprovals();
+      if (!res.ok) throw new Error(json.error ?? "Could not update the request.");
+      setDecision(null);
+      void loadApprovals();
+    } catch (error) {
+      setDecisionError(error instanceof Error ? error.message : "Could not update the request.");
+    } finally {
+      setDeciding(false);
+    }
+  }
+
   const load = useCallback(async () => {
     setIsLoading(true);
     const params = new URLSearchParams({ page: String(page), limit: "25", status: statusFilter });
@@ -111,13 +182,13 @@ export default function AccountsPage() {
     setAdjustError("");
     const res  = await fetch(`/api/accounts/${adjustTarget.id}/adjust`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ amount: parseFloat(adjustForm.amount), direction: adjustForm.direction, reason: adjustForm.reason }),
+      body: JSON.stringify({ amount: Number(adjustForm.amount), direction: adjustForm.direction, reason: adjustForm.reason }),
     });
     const json = await res.json();
     setAdjustSaving(false);
-    if (!res.ok) { setAdjustError(json.error ?? "Failed to adjust balance"); return; }
+    if (!res.ok) { setAdjustError(json.error ?? "Could not submit the adjustment request."); return; }
     setAdjustTarget(null);
-    load();
+    void loadApprovals();
   }
 
   async function handleFund(e: React.FormEvent) {
@@ -129,7 +200,7 @@ export default function AccountsPage() {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         nostroAccountId: fundForm.nostroAccountId,
-        amount:          parseFloat(fundForm.amount),
+        amount:          Number(fundForm.amount),
         valueDate:       fundForm.valueDate,
         reference:       fundForm.reference || undefined,
         reason:          fundForm.reason,
@@ -137,10 +208,10 @@ export default function AccountsPage() {
     });
     const json = await res.json();
     setFundSaving(false);
-    if (!res.ok) { setFundError(json.error ?? "Failed to fund account"); return; }
+    if (!res.ok) { setFundError(json.error ?? "Could not submit the funding request."); return; }
     setFundTarget(null);
     setNostros([]);
-    load();
+    void loadApprovals();
   }
 
   function displayName(r: Account) {
@@ -189,6 +260,91 @@ export default function AccountsPage() {
           ))}
         </div>
       )}
+
+      <Card className="mb-6 gap-4 border-[#E2E8F0] p-4">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-lg font-semibold">Pending approvals</h2>
+          <Button type="button" variant="outline" size="sm" onClick={loadApprovals}>Refresh approvals</Button>
+        </div>
+        {approvalsError && <p role="alert" className="text-sm text-red-600">{approvalsError}</p>}
+        {approvals ? (
+          approvals.data.length ? (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Request</TableHead>
+                  <TableHead>Account</TableHead>
+                  <TableHead>Change</TableHead>
+                  <TableHead>Requested by</TableHead>
+                  <TableHead>Reason</TableHead>
+                  <TableHead>Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {approvals.data.map((request) => (
+                  <TableRow key={request.id}>
+                    <TableCell>{request.requestRef}</TableCell>
+                    <TableCell>{request.accountNumber}</TableCell>
+                    <TableCell>
+                      <p>{request.kind === "fund" ? "Funding" : request.direction === "credit" ? "Credit" : "Debit"} · {request.currency} {request.amount}</p>
+                      {request.kind === "fund" && (
+                        <p className="text-xs text-muted-foreground">
+                          From {request.nostroRef ?? "unavailable nostro account"} · {formatDate(request.valueDate)}
+                          {request.reference && ` · ${request.reference}`}
+                        </p>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <p>{request.requesterName}</p>
+                      <p className="text-xs text-muted-foreground">{formatDate(request.requestedAt)}</p>
+                    </TableCell>
+                    <TableCell className="max-w-xs whitespace-normal break-words">{request.reason}</TableCell>
+                    <TableCell>
+                      {request.isOwnRequest ? (
+                        <div className="space-y-1">
+                          <p className="text-xs text-muted-foreground">A different person must approve this request.</p>
+                          {approvals.canManage && <Button variant="outline" size="sm" onClick={() => openDecision(request, "cancel")}>Cancel request</Button>}
+                        </div>
+                      ) : approvals.canManage ? (
+                        <div className="flex gap-2">
+                          <Button size="sm" onClick={() => openDecision(request, "approve")}>Approve</Button>
+                          <Button variant="outline" size="sm" onClick={() => openDecision(request, "reject")}>Reject</Button>
+                        </div>
+                      ) : <span className="text-xs text-muted-foreground">View only</span>}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          ) : <p className="text-sm text-muted-foreground">No balance changes are waiting for approval.</p>
+        ) : !approvalsError && <p className="text-sm text-muted-foreground">Loading pending approvals…</p>}
+      </Card>
+
+      <Dialog open={!!decision} onOpenChange={(open) => { if (!open && !deciding) setDecision(null); }}>
+        {decision && (
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>{DECISION_LABELS[decision.action]} {decision.request.requestRef}</DialogTitle>
+              <DialogDescription>
+                {decision.request.accountNumber} · {decision.request.direction === "credit" ? "Credit" : "Debit"} {decision.request.currency} {decision.request.amount}
+              </DialogDescription>
+            </DialogHeader>
+            <form onSubmit={handleDecision} className="space-y-4">
+              {decisionError && <p role="alert" className="text-sm text-red-600">{decisionError}</p>}
+              {decision.action !== "cancel" && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="decision-note">Decision note (optional)</Label>
+                  <Input id="decision-note" value={decisionNote} maxLength={500} onChange={(e) => setDecisionNote(e.target.value)} />
+                </div>
+              )}
+              <DialogFooter>
+                <Button type="button" variant="outline" disabled={deciding} onClick={() => setDecision(null)}>Back</Button>
+                <Button type="submit" disabled={deciding}>{DECISION_LABELS[decision.action]}</Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        )}
+      </Dialog>
 
       {/* Filters */}
       <div className="flex gap-3 mb-4">
@@ -308,6 +464,7 @@ export default function AccountsPage() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Adjust balance — {adjustTarget?.accountNumber}</DialogTitle>
+            <DialogDescription>The balance will change after a different person approves your request.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleAdjust} className="space-y-4 py-1">
             {adjustError && (
@@ -354,7 +511,7 @@ export default function AccountsPage() {
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setAdjustTarget(null)}>Cancel</Button>
               <Button type="submit" disabled={adjustSaving} className="bg-[#4A8C1C] hover:bg-[#3a7016] text-white">
-                {adjustSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : "Apply adjustment"}
+                {adjustSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : "Submit for approval"}
               </Button>
             </DialogFooter>
           </form>
@@ -366,6 +523,7 @@ export default function AccountsPage() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Fund account — {fundTarget?.accountNumber}</DialogTitle>
+            <DialogDescription>The account will receive funds after a different person approves your request.</DialogDescription>
           </DialogHeader>
           <form onSubmit={handleFund} className="space-y-4 py-1">
             {fundError && (
@@ -437,7 +595,7 @@ export default function AccountsPage() {
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => { setFundTarget(null); setNostros([]); }}>Cancel</Button>
               <Button type="submit" disabled={fundSaving || nostros.length === 0} className="bg-[#4A8C1C] hover:bg-[#3a7016] text-white">
-                {fundSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : "Fund account"}
+                {fundSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : "Submit for approval"}
               </Button>
             </DialogFooter>
           </form>

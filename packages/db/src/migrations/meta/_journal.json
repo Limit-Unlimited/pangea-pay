@@ -176,6 +176,13 @@
       "when": 1796144065781,
       "tag": "0024_light_paladin",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "5",
+      "when": 1796144222329,
+      "tag": "0025_amazing_tombstone",
+      "breakpoints": true
     }
   ]
 }

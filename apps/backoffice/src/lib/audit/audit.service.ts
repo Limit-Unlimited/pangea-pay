@@ -34,6 +34,9 @@ export type AuditAction =
   | "account.opened"
   | "account.status_changed"
   | "account.balance_adjusted"
+  | "balance_change.requested"
+  | "balance_change.rejected"
+  | "balance_change.cancelled"
   | "beneficiary.flagged"
   | "beneficiary.blocked"
   | "beneficiary.unflagged"
@@ -81,24 +84,32 @@ interface AuditParams {
   userAgent?: string;
 }
 
-export async function writeAuditLog(params: AuditParams): Promise<void> {
+export async function writeAuditLog(
+  params: AuditParams,
+  transaction?: Pick<typeof db, "insert">,
+): Promise<void> {
+  const entry: NewAuditLog = {
+    tenantId:   params.tenantId ?? null,
+    actorId:    params.actorId ?? null,
+    actorEmail: params.actorEmail ?? null,
+    action:     params.action,
+    resource:   params.resource,
+    resourceId: params.resourceId ?? null,
+    oldValue:   params.oldValue ?? null,
+    newValue:   params.newValue ?? null,
+    reason:     params.reason ?? null,
+    ipAddress:  params.ipAddress ?? null,
+    userAgent:  params.userAgent ?? null,
+  };
+
+  if (transaction) {
+    await transaction.insert(auditLogs).values(entry);
+    return;
+  }
+
   try {
-    const entry: NewAuditLog = {
-      tenantId:   params.tenantId ?? null,
-      actorId:    params.actorId ?? null,
-      actorEmail: params.actorEmail ?? null,
-      action:     params.action,
-      resource:   params.resource,
-      resourceId: params.resourceId ?? null,
-      oldValue:   params.oldValue ?? null,
-      newValue:   params.newValue ?? null,
-      reason:     params.reason ?? null,
-      ipAddress:  params.ipAddress ?? null,
-      userAgent:  params.userAgent ?? null,
-    };
     await db.insert(auditLogs).values(entry);
   } catch (err) {
-    // Audit failures must never break the main operation — log to stderr only
     console.error("[audit] Failed to write audit log:", err);
   }
 }
