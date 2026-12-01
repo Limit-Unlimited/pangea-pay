@@ -94,7 +94,7 @@ export const journalEntries = mysqlTable("journal_entries", {
 // ---------------------------------------------------------------------------
 export const journalLines = mysqlTable("journal_lines", {
   id:           varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
-  journalEntryId: varchar("journal_entry_id", { length: 36 }).notNull().references(() => journalEntries.id, { onDelete: "cascade" }),
+  journalEntryId: varchar("journal_entry_id", { length: 36 }).notNull().references(() => journalEntries.id, { onDelete: "restrict" }),
   tenantId:     varchar("tenant_id", { length: 36 }).notNull(),
 
   accountId:    varchar("account_id", { length: 36 }).notNull().references(() => chartOfAccounts.id),

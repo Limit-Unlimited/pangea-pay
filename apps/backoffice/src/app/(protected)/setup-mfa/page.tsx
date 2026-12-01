@@ -1,15 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import { Loader2, ShieldAlert, CheckCircle, Copy, Check } from "lucide-react";
+import { Loader2, ShieldAlert, Copy, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { PageHeader } from "@/components/ui/page-header";
 
@@ -23,7 +24,6 @@ export default function SetupMfaPage() {
   const [qrCode, setQrCode] = useState<string | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [step, setStep] = useState<"setup" | "done">("setup");
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,8 +32,12 @@ export default function SetupMfaPage() {
 
   useEffect(() => {
     fetch("/api/auth/setup-mfa")
-      .then((r) => r.json())
-      .then((data) => { setQrCode(data.qrCode); setSecret(data.secret); })
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error);
+        setQrCode(data.qrCode);
+        setSecret(data.secret);
+      })
       .catch(() => setError("Failed to generate MFA setup. Please try again."))
       .finally(() => setIsLoading(false));
   }, []);
@@ -53,26 +57,12 @@ export default function SetupMfaPage() {
       body: JSON.stringify({ token: data.token }),
     });
     const json = await res.json().catch(() => ({}));
-    setIsSaving(false);
-    if (!res.ok) { setError(json.error ?? "Failed to verify code."); return; }
-    setStep("done");
-  }
-
-  if (step === "done") {
-    return (
-      <div className="max-w-md">
-        <Card className="border-[#E2E8F0] text-center">
-          <CardContent className="pt-10 pb-8 space-y-4">
-            <CheckCircle className="h-12 w-12 text-[#22C55E] mx-auto" />
-            <h2 className="text-lg font-semibold text-[#1A2332]">MFA enabled</h2>
-            <p className="text-sm text-[#64748B]">Your account is now protected by two-factor authentication. You&apos;ll be asked for your code on each sign-in.</p>
-            <Button className="bg-[#4A8C1C] hover:bg-[#3a7016] text-white w-full" onClick={() => router.push("/profile")}>
-              Back to profile
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
-    );
+    if (!res.ok) {
+      setIsSaving(false);
+      setError(json.error ?? "Failed to verify code.");
+      return;
+    }
+    await signOut({ callbackUrl: "/login" });
   }
 
   return (
@@ -129,7 +119,7 @@ export default function SetupMfaPage() {
                   {form.formState.errors.token && <p className="text-xs text-destructive">{form.formState.errors.token.message}</p>}
                 </div>
                 <div className="flex gap-3">
-                  <Button type="submit" className="bg-[#4A8C1C] hover:bg-[#3a7016] text-white" disabled={isSaving}>
+                  <Button type="submit" className="bg-[#4A8C1C] hover:bg-[#3a7016] text-white" disabled={isSaving || !secret}>
                     {isSaving ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Verifying…</> : "Verify and enable"}
                   </Button>
                   <Button type="button" variant="outline" onClick={() => router.push("/profile")}>Cancel</Button>

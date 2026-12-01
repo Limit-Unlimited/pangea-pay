@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { eq, and } from "drizzle-orm";
+import { eq, and, ne } from "drizzle-orm";
 import { db, webUsers, beneficiaries } from "@pangea/db";
 import { auth } from "@/auth";
 import { ok, err, unauthorized, notFound } from "@/lib/api/response";
@@ -27,7 +27,12 @@ export async function DELETE(_req: NextRequest, { params }: Params) {
   if (!ben) return notFound("Beneficiary");
   if (ben.status === "blocked") return err("This beneficiary has been blocked by operations and cannot be removed", 403);
 
-  await db.delete(beneficiaries).where(eq(beneficiaries.id, id));
+  const [result] = await db.update(beneficiaries).set({ status: "blocked" }).where(and(
+    eq(beneficiaries.id, id),
+    eq(beneficiaries.customerId, customerId),
+    ne(beneficiaries.status, "blocked"),
+  ));
+  if (result.affectedRows !== 1) return err("This beneficiary has already been blocked", 403);
 
   return ok({ message: "Beneficiary removed" });
 }

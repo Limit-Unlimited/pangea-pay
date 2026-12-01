@@ -102,7 +102,7 @@ export const complianceCases = mysqlTable("compliance_cases", {
 // ---------------------------------------------------------------------------
 export const complianceCaseNotes = mysqlTable("compliance_case_notes", {
   id:        varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
-  caseId:    varchar("case_id", { length: 36 }).notNull().references(() => complianceCases.id, { onDelete: "cascade" }),
+  caseId:    varchar("case_id", { length: 36 }).notNull().references(() => complianceCases.id, { onDelete: "restrict" }),
   tenantId:  varchar("tenant_id", { length: 36 }).notNull(),
   content:   text("content").notNull(),
   authorId:  varchar("author_id", { length: 36 }).references(() => users.id),

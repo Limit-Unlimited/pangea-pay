@@ -19,7 +19,7 @@ import { customers } from "./customers";
 export const accounts = mysqlTable("accounts", {
   id:               varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
   tenantId:         varchar("tenant_id", { length: 36 }).notNull().references(() => tenants.id),
-  customerId:       varchar("customer_id", { length: 36 }).notNull().references(() => customers.id, { onDelete: "cascade" }),
+  customerId:       varchar("customer_id", { length: 36 }).notNull().references(() => customers.id, { onDelete: "restrict" }),
 
   accountNumber:    varchar("account_number", { length: 30 }).notNull().unique(), // e.g. ACC-000001
   accountType:      mysqlEnum("account_type", ["current", "wallet"]).notNull().default("current"),
@@ -47,7 +47,7 @@ export const accounts = mysqlTable("accounts", {
 // ---------------------------------------------------------------------------
 export const accountStatusHistory = mysqlTable("account_status_history", {
   id:          varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
-  accountId:   varchar("account_id", { length: 36 }).notNull().references(() => accounts.id, { onDelete: "cascade" }),
+  accountId:   varchar("account_id", { length: 36 }).notNull().references(() => accounts.id, { onDelete: "restrict" }),
   tenantId:    varchar("tenant_id", { length: 36 }).notNull().references(() => tenants.id),
 
   fromStatus:  varchar("from_status", { length: 30 }).notNull(),
@@ -64,7 +64,7 @@ export const accountStatusHistory = mysqlTable("account_status_history", {
 export const beneficiaries = mysqlTable("beneficiaries", {
   id:               varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
   tenantId:         varchar("tenant_id", { length: 36 }).notNull().references(() => tenants.id),
-  customerId:       varchar("customer_id", { length: 36 }).notNull().references(() => customers.id, { onDelete: "cascade" }),
+  customerId:       varchar("customer_id", { length: 36 }).notNull().references(() => customers.id, { onDelete: "restrict" }),
 
   displayName:      varchar("display_name", { length: 255 }).notNull(),
   firstName:        varchar("first_name", { length: 100 }),

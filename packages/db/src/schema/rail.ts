@@ -51,7 +51,7 @@ export const apiConsumers = mysqlTable("api_consumers", {
 // ---------------------------------------------------------------------------
 export const apiAccessTokens = mysqlTable("api_access_tokens", {
   id:           varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
-  consumerId:   varchar("consumer_id", { length: 36 }).notNull().references(() => apiConsumers.id, { onDelete: "cascade" }),
+  consumerId:   varchar("consumer_id", { length: 36 }).notNull().references(() => apiConsumers.id, { onDelete: "restrict" }),
   tenantId:     varchar("tenant_id", { length: 36 }).notNull(),
 
   tokenHash:    varchar("token_hash", { length: 255 }).notNull().unique(),
@@ -67,7 +67,7 @@ export const apiAccessTokens = mysqlTable("api_access_tokens", {
 // ---------------------------------------------------------------------------
 export const idempotencyKeys = mysqlTable("idempotency_keys", {
   id:            varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
-  consumerId:    varchar("consumer_id", { length: 36 }).notNull().references(() => apiConsumers.id, { onDelete: "cascade" }),
+  consumerId:    varchar("consumer_id", { length: 36 }).notNull().references(() => apiConsumers.id, { onDelete: "restrict" }),
   tenantId:      varchar("tenant_id", { length: 36 }).notNull(),
 
   idempotencyKey: varchar("idempotency_key", { length: 255 }).notNull(),
@@ -142,7 +142,7 @@ export const reconciliationUploads = mysqlTable("reconciliation_uploads", {
 // ---------------------------------------------------------------------------
 export const reconciliationItems = mysqlTable("reconciliation_items", {
   id:           varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
-  uploadId:     varchar("upload_id", { length: 36 }).notNull().references(() => reconciliationUploads.id, { onDelete: "cascade" }),
+  uploadId:     varchar("upload_id", { length: 36 }).notNull().references(() => reconciliationUploads.id, { onDelete: "restrict" }),
   tenantId:     varchar("tenant_id", { length: 36 }).notNull(),
 
   // Data from the uploaded file

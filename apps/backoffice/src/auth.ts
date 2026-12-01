@@ -1,4 +1,4 @@
-import NextAuth, { type DefaultSession } from "next-auth";
+import NextAuth, { CredentialsSignin, type DefaultSession } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import { eq, and, gte, count } from "drizzle-orm";
 import { db, users, loginAttempts } from "@pangea/db";
@@ -35,6 +35,13 @@ declare module "next-auth" {
     mfaEnabled: boolean;
     mfaVerified: boolean;
     mustChangePassword: boolean;
+  }
+}
+
+class MfaSignInError extends CredentialsSignin {
+  constructor(code: "mfa_required" | "mfa_invalid") {
+    super();
+    this.code = code;
   }
 }
 
@@ -108,12 +115,12 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         // MFA check
         let mfaVerified = false;
         if (user.mfaEnabled && user.mfaSecret) {
-          if (!mfaToken) throw new Error("mfa_required");
+          if (!mfaToken) throw new MfaSignInError("mfa_required");
           const valid = verifyTotp(mfaToken, user.mfaSecret);
           if (!valid) {
             await db.insert(loginAttempts).values({ email, ipAddress, success: false, reason: "mfa_failed" });
             await writeAuditLog({ actorId: user.id, actorEmail: email, tenantId: user.tenantId, action: "auth.mfa.failed", resource: "session", resourceId: user.id, ipAddress, userAgent });
-            throw new Error("mfa_invalid");
+            throw new MfaSignInError("mfa_invalid");
           }
           mfaVerified = true;
         }

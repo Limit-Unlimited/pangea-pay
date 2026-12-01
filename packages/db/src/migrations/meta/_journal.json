@@ -169,6 +169,13 @@
       "when": 1796143795175,
       "tag": "0023_overrated_skreet",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "5",
+      "when": 1796144065781,
+      "tag": "0024_light_paladin",
+      "breakpoints": true
     }
   ]
 }
