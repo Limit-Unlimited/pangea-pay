@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { nextReference, db, customers, beneficiaries, fxQuotes, transactions, transactionStatusHistory } from "@pangea/db";
-import { eq, and } from "drizzle-orm";
+import { eq, and, gt, sql } from "drizzle-orm";
 import { checkPaymentScreening } from "@pangea/sanctions";
-import { requireAuth } from "@/lib/auth";
-import { checkIdempotency, saveIdempotency } from "@/lib/idempotency";
+import { requireAuth, type RailContext } from "@/lib/auth";
+import { withIdempotency } from "@/lib/idempotency";
 import { queueWebhookForAll } from "@/lib/webhook";
 import { randomUUID } from "crypto";
 
@@ -35,10 +35,11 @@ export async function POST(req: NextRequest) {
   const ctx = await requireAuth(req, "payments:write");
   if (ctx instanceof NextResponse) return ctx;
 
-  const idempotent = await checkIdempotency(req, ctx.consumerId, ctx.tenantId, "POST /api/v1/payments");
-  if (idempotent) return idempotent;
-
   const body = await req.json().catch(() => null);
+  return withIdempotency(req, ctx, "POST /api/v1/payments", body, () => createPayment(ctx, body));
+}
+
+async function createPayment(ctx: RailContext, body: unknown) {
   const parsed = schema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message ?? "Invalid request" }, { status: 400 });
@@ -81,13 +82,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Beneficiary is not active" }, { status: 422 });
   }
 
-  let receiveAmount: number | null = null;
-  let receiveCurrency: string | null = null;
-  let fxRate: number | null = null;
-  let fee = 0;
-
+  let quote: typeof fxQuotes.$inferSelect | undefined;
   if (d.quoteId) {
-    const [quote] = await db
+    const [row] = await db
       .select()
       .from(fxQuotes)
       .where(and(
@@ -96,22 +93,27 @@ export async function POST(req: NextRequest) {
       ))
       .limit(1);
 
-    if (!quote) return NextResponse.json({ error: "Quote not found" }, { status: 404 });
-    if (quote.status !== "pending" && quote.status !== "accepted") {
-      return NextResponse.json({ error: `Quote is ${quote.status} — cannot use` }, { status: 422 });
+    if (!row) return NextResponse.json({ error: "Quote not found" }, { status: 404 });
+    quote = row;
+    if (
+      quote.sendAmount !== d.sendAmount.toFixed(4)
+      || quote.baseCurrency !== d.sendCurrency.toUpperCase()
+      || quote.quoteCurrency !== beneficiary.currency
+    ) {
+      return NextResponse.json({ error: "The quote amount and currencies must match the payment." }, { status: 422 });
     }
-    if (new Date() > quote.expiresAt) {
-      return NextResponse.json({ error: "Quote has expired" }, { status: 422 });
-    }
+  }
 
+  let receiveAmount: number | null = null;
+  let receiveCurrency: string | null = null;
+  let fxRate: number | null = null;
+  let fee = 0;
+
+  if (quote) {
     receiveAmount   = parseFloat(quote.receiveAmount);
     receiveCurrency = quote.quoteCurrency;
     fxRate          = parseFloat(quote.rate);
     fee             = parseFloat(quote.fee);
-
-    // Mark quote as used
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await db.update(fxQuotes).set({ status: "used" } as any).where(eq(fxQuotes.id, d.quoteId));
   } else {
     fee             = Math.max(d.sendAmount * 0.015, 0.50);
     receiveCurrency = beneficiary.currency;
@@ -142,44 +144,58 @@ export async function POST(req: NextRequest) {
   const screening = await checkPaymentScreening({ tenantId: ctx.tenantId, customerId: customer.id, beneficiaryId: d.beneficiaryId });
   const initialStatus = screening.clear ? "pending" : "on_hold";
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await (db.insert(transactions) as any).values({
-    id:              txnId,
-    tenantId:        ctx.tenantId,
-    customerId:      customer.id,
-    referenceNumber,
-    type:            "send",
-    status:          initialStatus,
-    holdReason:      screening.holdReason,
-    heldAt:          screening.clear ? null : new Date(),
-    beneficiaryId:   d.beneficiaryId,
-    sendAmount:      String(d.sendAmount),
-    sendCurrency:    d.sendCurrency.toUpperCase(),
-    receiveAmount:   receiveAmount !== null ? String(receiveAmount) : null,
-    receiveCurrency: receiveCurrency?.toUpperCase() ?? null,
-    fxRate:          fxRate !== null ? String(fxRate) : null,
-    fxQuoteId:       d.quoteId ?? null,
-    fee:             String(parseFloat(fee.toFixed(4))),
-    feeCurrency:     d.sendCurrency.toUpperCase(),
-    payoutMethod:    "bank_transfer",
-    purposeCode:     d.purposeCode ?? null,
-    customerRef:     d.externalRef ?? null,
-    remitType:       d.remitPurpose ? remitTypeByPurpose[d.remitPurpose] : null,
-    beneficiaryRelationship: d.beneficiaryRelationship ?? null,
-    providerMetadata: senderOverride ? JSON.stringify(senderOverride) : null,
-    providerRef,
-    providerName,
-  });
+  const created = await db.transaction(async (tx) => {
+    if (quote) {
+      const [result] = await tx.update(fxQuotes).set({ status: "used" }).where(and(
+        eq(fxQuotes.id, quote.id),
+        eq(fxQuotes.status, "accepted"),
+        gt(fxQuotes.expiresAt, sql`NOW()`),
+      ));
+      if (result.affectedRows !== 1) return null;
+    }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await (db.insert(transactionStatusHistory) as any).values({
-    transactionId: txnId,
-    tenantId:      ctx.tenantId,
-    fromStatus:    null,
-    toStatus:      initialStatus,
-    reason:        screening.clear ? "Payment submitted via Rail API" : `Payment submitted via Rail API. ${screening.holdReason}`,
-    performedBy:   null,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await (tx.insert(transactions) as any).values({
+      id:              txnId,
+      tenantId:        ctx.tenantId,
+      customerId:      customer.id,
+      referenceNumber,
+      type:            "send",
+      status:          initialStatus,
+      holdReason:      screening.holdReason,
+      heldAt:          screening.clear ? null : new Date(),
+      beneficiaryId:   d.beneficiaryId,
+      sendAmount:      quote?.sendAmount ?? String(d.sendAmount),
+      sendCurrency:    d.sendCurrency.toUpperCase(),
+      receiveAmount:   receiveAmount !== null ? String(receiveAmount) : null,
+      receiveCurrency: receiveCurrency?.toUpperCase() ?? null,
+      fxRate:          fxRate !== null ? String(fxRate) : null,
+      fxQuoteId:       d.quoteId ?? null,
+      fee:             String(parseFloat(fee.toFixed(4))),
+      feeCurrency:     d.sendCurrency.toUpperCase(),
+      payoutMethod:    "bank_transfer",
+      purposeCode:     d.purposeCode ?? null,
+      customerRef:     d.externalRef ?? null,
+      remitType:       d.remitPurpose ? remitTypeByPurpose[d.remitPurpose] : null,
+      beneficiaryRelationship: d.beneficiaryRelationship ?? null,
+      providerMetadata: senderOverride ? JSON.stringify(senderOverride) : null,
+      providerRef,
+      providerName,
+    });
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await (tx.insert(transactionStatusHistory) as any).values({
+      transactionId: txnId,
+      tenantId:      ctx.tenantId,
+      fromStatus:    null,
+      toStatus:      initialStatus,
+      reason:        screening.clear ? "Payment submitted via Rail API" : `Payment submitted via Rail API. ${screening.holdReason}`,
+      performedBy:   null,
+    });
+
+    return txnId;
   });
+  if (!created) return NextResponse.json({ error: "This quote has already been used or has expired." }, { status: 422 });
 
   // Queue webhook
   queueWebhookForAll(ctx.tenantId, "payment.submitted", txnId, {
@@ -198,11 +214,6 @@ export async function POST(req: NextRequest) {
       status: initialStatus,
     },
   });
-
-  const idempKey = req.headers.get("idempotency-key");
-  if (idempKey) {
-    await saveIdempotency(ctx.consumerId, ctx.tenantId, "POST /api/v1/payments", idempKey, 201, responseBody);
-  }
 
   return new NextResponse(responseBody, {
     status: 201,

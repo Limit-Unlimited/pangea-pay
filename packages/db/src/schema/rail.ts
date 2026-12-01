@@ -6,6 +6,7 @@ import {
   mysqlEnum,
   int,
   boolean,
+  uniqueIndex,
 } from "drizzle-orm/mysql-core";
 import { sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
@@ -72,13 +73,15 @@ export const idempotencyKeys = mysqlTable("idempotency_keys", {
   idempotencyKey: varchar("idempotency_key", { length: 255 }).notNull(),
   endpoint:       varchar("endpoint", { length: 255 }).notNull(),
 
-  // Cached response
-  responseStatus: int("response_status").notNull(),
-  responseBody:   text("response_body").notNull(),
+  requestHash:    varchar("request_hash", { length: 64 }),
+  responseStatus: int("response_status"),
+  responseBody:   text("response_body"),
 
   expiresAt:     timestamp("expires_at").notNull(),
   createdAt:     timestamp("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
-});
+}, (t) => [
+  uniqueIndex("idempotency_keys_consumer_endpoint_key").on(t.consumerId, t.endpoint, t.idempotencyKey),
+]);
 
 // ---------------------------------------------------------------------------
 // Webhook Events — outbound events queued for delivery

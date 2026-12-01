@@ -29,6 +29,7 @@ export async function GET() {
           properties: {
             error: { type: "string" },
             error_description: { type: "string" },
+            code: { type: "string" },
           },
           required: ["error"],
         },
@@ -118,6 +119,15 @@ export async function GET() {
         },
       },
       responses: {
+        RequestInProgress: {
+          description: "A request with the same idempotency key and body is still being processed. Retry shortly.",
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/Error" },
+              example: { code: "request_in_progress", error: "A request with this idempotency key is still being processed. Try again shortly." },
+            },
+          },
+        },
         Unauthorized: {
           description: "Missing or invalid bearer token",
           content: {
@@ -266,7 +276,7 @@ export async function GET() {
             "- utility_biller: utilityBillerCode and accountNumber (the customer's own reference at the biller).\n" +
             "- cash_pickup: no additional fields.",
           tags: ["Beneficiaries"],
-          parameters: [{ in: "header", name: "Idempotency-Key", schema: { type: "string" } }],
+          parameters: [{ in: "header", name: "Idempotency-Key", description: "Use the same key and body to retry a request within 24 hours.", schema: { type: "string" } }],
           requestBody: {
             required: true,
             content: {
@@ -374,6 +384,16 @@ export async function GET() {
               description: "Customer not found",
               content: { "application/json": { schema: { $ref: "#/components/schemas/Error" }, example: { error: "Customer not found" } } },
             },
+            "409": { $ref: "#/components/responses/RequestInProgress" },
+            "422": {
+              description: "A business rule blocked the request, or the idempotency key was already used with a different or unverifiable request body.",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/Error" },
+                  example: { code: "idempotency_key_reused", error: "This idempotency key has already been used with a different request body." },
+                },
+              },
+            },
           },
         },
       },
@@ -479,7 +499,7 @@ export async function GET() {
           description: "Creates the payment and returns immediately with providerRef null and status \"pending\" — submission to the payout provider happens asynchronously (this is not a synchronous rail). Poll GET /v1/payments/{ref} or listen for the payment.completed / payment.failed webhook for the final outcome.\n\n" +
             "remitPurpose, beneficiaryRelationship, senderGender and senderOccupation are only required when the resolved beneficiary routes through a provider that needs them (e.g. MTB); senderGender/senderOccupation fall back to the customer's own profile when omitted.",
           tags: ["Payments"],
-          parameters: [{ in: "header", name: "Idempotency-Key", schema: { type: "string" } }],
+          parameters: [{ in: "header", name: "Idempotency-Key", description: "Use the same key and body to retry a request within 24 hours.", schema: { type: "string" } }],
           requestBody: {
             required: true,
             content: {
@@ -569,9 +589,15 @@ export async function GET() {
               description: "Customer or beneficiary not found",
               content: { "application/json": { schema: { $ref: "#/components/schemas/Error" }, example: { error: "Beneficiary not found" } } },
             },
+            "409": { $ref: "#/components/responses/RequestInProgress" },
             "422": {
-              description: "Business rule violation",
-              content: { "application/json": { schema: { $ref: "#/components/schemas/Error" }, example: { error: "Customer account is not approved" } } },
+              description: "A business rule blocked the request, or the idempotency key was already used with a different or unverifiable request body.",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/Error" },
+                  example: { code: "idempotency_key_reused", error: "This idempotency key has already been used with a different request body." },
+                },
+              },
             },
           },
         },
