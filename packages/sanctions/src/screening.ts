@@ -185,13 +185,13 @@ function subjectFilter(beneficiaryId: string | null): SQL {
 
 async function setSubjectStatus(
   tx: Pick<typeof db, "update">,
-  target: Pick<Target, "customerId" | "beneficiaryId">,
+  target: Pick<Target, "tenantId" | "customerId" | "beneficiaryId">,
   status: ScreeningOutcome | "pending",
 ) {
   if (target.beneficiaryId) {
-    await tx.update(beneficiaries).set({ screeningStatus: status }).where(eq(beneficiaries.id, target.beneficiaryId));
+    await tx.update(beneficiaries).set({ screeningStatus: status }).where(and(eq(beneficiaries.id, target.beneficiaryId), eq(beneficiaries.customerId, target.customerId), eq(beneficiaries.tenantId, target.tenantId)));
   } else {
-    await tx.update(customers).set({ screeningStatus: status }).where(eq(customers.id, target.customerId));
+    await tx.update(customers).set({ screeningStatus: status }).where(and(eq(customers.id, target.customerId), eq(customers.tenantId, target.tenantId)));
   }
 }
 
@@ -312,6 +312,7 @@ async function runScreening(target: Target, opts: { userId?: string | null; trig
         .from(sanctionScreeningHits)
         .where(and(
           eq(sanctionScreeningHits.customerId, target.customerId),
+          eq(sanctionScreeningHits.tenantId, target.tenantId),
           target.beneficiaryId === null
             ? isNull(sanctionScreeningHits.beneficiaryId)
             : eq(sanctionScreeningHits.beneficiaryId, target.beneficiaryId),
@@ -544,7 +545,7 @@ async function holdOpenPayments(target: Target, status: ScreeningOutcome): Promi
     for (const t of open) {
       await tx.update(transactions)
         .set({ status: "on_hold", holdReason: reason, heldAt: now, heldBy: null })
-        .where(and(eq(transactions.id, t.id), inArray(transactions.status, ["initiated", "pending"])));
+        .where(and(eq(transactions.id, t.id), eq(transactions.tenantId, target.tenantId), inArray(transactions.status, ["initiated", "pending"])));
       await tx.insert(transactionStatusHistory).values({
         transactionId: t.id,
         tenantId:      target.tenantId,
@@ -659,6 +660,7 @@ export async function decideHit(opts: {
     .from(customerScreeningResults)
     .where(and(
       eq(customerScreeningResults.customerId, opts.customerId),
+      eq(customerScreeningResults.tenantId, opts.tenantId),
       subjectFilter(hit.beneficiaryId),
       eq(customerScreeningResults.screeningType, "sanctions"),
     ))
@@ -674,18 +676,30 @@ export async function decideHit(opts: {
       decidedBy:        opts.userId,
       decidedAt,
       carriedFromHitId: null,
-    }).where(eq(sanctionScreeningHits.id, hit.id));
+    }).where(and(
+      eq(sanctionScreeningHits.id, hit.id),
+      eq(sanctionScreeningHits.customerId, opts.customerId),
+      eq(sanctionScreeningHits.tenantId, opts.tenantId),
+    ));
 
     const siblings = await tx
       .select({ decision: sanctionScreeningHits.decision, score: sanctionScreeningHits.score })
       .from(sanctionScreeningHits)
-      .where(eq(sanctionScreeningHits.screeningResultId, hit.screeningResultId));
+      .where(and(
+        eq(sanctionScreeningHits.screeningResultId, hit.screeningResultId),
+        eq(sanctionScreeningHits.customerId, opts.customerId),
+        eq(sanctionScreeningHits.tenantId, opts.tenantId),
+      ));
     const resultStatus = statusFromHits(siblings);
 
     await tx.update(customerScreeningResults)
       .set({ status: resultStatus })
-      .where(eq(customerScreeningResults.id, hit.screeningResultId));
-    await setSubjectStatus(tx, { customerId: opts.customerId, beneficiaryId: hit.beneficiaryId }, resultStatus);
+      .where(and(
+        eq(customerScreeningResults.id, hit.screeningResultId),
+        eq(customerScreeningResults.customerId, opts.customerId),
+        eq(customerScreeningResults.tenantId, opts.tenantId),
+      ));
+    await setSubjectStatus(tx, { tenantId: opts.tenantId, customerId: opts.customerId, beneficiaryId: hit.beneficiaryId }, resultStatus);
 
     return {
       hit:              { ...hit, decision: opts.decision, decisionNote: opts.note, decidedBy: opts.userId, decidedAt, carriedFromHitId: null },

@@ -36,7 +36,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const linkedUsers = await db
     .select()
     .from(customerLinkedUsers)
-    .where(eq(customerLinkedUsers.customerId, id))
+    .where(and(eq(customerLinkedUsers.customerId, id), eq(customerLinkedUsers.tenantId, session.user.tenantId)))
     .orderBy(desc(customerLinkedUsers.createdAt));
 
   return ok(linkedUsers);

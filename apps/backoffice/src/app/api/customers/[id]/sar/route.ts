@@ -33,7 +33,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const records = await db
     .select()
     .from(sarRecords)
-    .where(eq(sarRecords.customerId, id))
+    .where(and(eq(sarRecords.customerId, id), eq(sarRecords.tenantId, session.user.tenantId)))
     .orderBy(desc(sarRecords.createdAt));
 
   return ok(records);

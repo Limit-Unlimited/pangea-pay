@@ -103,7 +103,7 @@ export async function PATCH(
   if (Object.keys(updates).length === 0) return err("No changes provided");
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await (db.update(apiConsumers) as any).set(updates).where(eq(apiConsumers.id, id));
+  await (db.update(apiConsumers) as any).set(updates).where(and(eq(apiConsumers.id, id), eq(apiConsumers.tenantId, session.user.tenantId)));
 
   await writeAuditLog({
     actorId:    session.user.id,

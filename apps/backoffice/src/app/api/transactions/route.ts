@@ -66,7 +66,7 @@ export async function GET(req: NextRequest) {
       customerRef:       customers.customerRef,
     })
     .from(transactions)
-    .leftJoin(customers, eq(transactions.customerId, customers.id))
+    .leftJoin(customers, and(eq(transactions.customerId, customers.id), eq(customers.tenantId, session.user.tenantId)))
     .where(whereClause)
     .orderBy(desc(transactions.createdAt))
     .limit(pageSize)

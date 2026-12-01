@@ -20,6 +20,12 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 
   const { id, docId } = await params;
 
+  const documentWhere = and(
+    eq(customerDocuments.id, docId),
+    eq(customerDocuments.customerId, id),
+    eq(customerDocuments.tenantId, session.user.tenantId),
+  );
+
   // Verify customer belongs to tenant
   const [customer] = await db
     .select({ id: customers.id })
@@ -32,7 +38,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   const [doc] = await db
     .select({ id: customerDocuments.id, status: customerDocuments.status })
     .from(customerDocuments)
-    .where(and(eq(customerDocuments.id, docId), eq(customerDocuments.customerId, id)))
+    .where(documentWhere)
     .limit(1);
 
   if (!doc) return err("Document not found", 404);
@@ -53,7 +59,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       reviewedAt:      new Date(),
       rejectionReason: parsed.data.rejectionReason ?? null,
     })
-    .where(eq(customerDocuments.id, docId));
+    .where(documentWhere);
 
   await writeAuditLog({
     actorId:    session.user.id,

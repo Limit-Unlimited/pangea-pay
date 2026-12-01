@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { db, accounts } from "@pangea/db";
 import { auth } from "@/auth";
 import { ok, err, unauthorized, notFound } from "@/lib/api/response";
@@ -25,7 +25,7 @@ export async function POST(
   const [account] = await db
     .select()
     .from(accounts)
-    .where(eq(accounts.id, id))
+    .where(and(eq(accounts.id, id), eq(accounts.tenantId, session.user.tenantId)))
     .limit(1);
 
   if (!account) return notFound("Account");
@@ -52,7 +52,7 @@ export async function POST(
       currentBalance:   newCurrent.toFixed(4),
       availableBalance: newAvailable.toFixed(4),
     })
-    .where(eq(accounts.id, id));
+    .where(and(eq(accounts.id, id), eq(accounts.tenantId, session.user.tenantId)));
 
   await writeAuditLog({
     tenantId:   account.tenantId,

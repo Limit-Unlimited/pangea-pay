@@ -42,7 +42,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const docs = await db
     .select()
     .from(customerDocuments)
-    .where(eq(customerDocuments.customerId, id))
+    .where(and(eq(customerDocuments.customerId, id), eq(customerDocuments.tenantId, session.user.tenantId)))
     .orderBy(desc(customerDocuments.createdAt));
 
   return ok(docs);

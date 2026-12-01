@@ -35,7 +35,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const records = await db
     .select()
     .from(commissions)
-    .where(eq(commissions.customerId, id))
+    .where(and(eq(commissions.customerId, id), eq(commissions.tenantId, session.user.tenantId)))
     .orderBy(desc(commissions.createdAt));
 
   return ok(records);

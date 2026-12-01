@@ -29,7 +29,7 @@ export async function POST(
   const [account] = await db
     .select()
     .from(accounts)
-    .where(eq(accounts.id, id))
+    .where(and(eq(accounts.id, id), eq(accounts.tenantId, tenantId)))
     .limit(1);
 
   if (!account) return notFound("Account");
@@ -76,7 +76,7 @@ export async function POST(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   await (db.update(nostroAccounts) as any)
     .set({ bookBalance: String(newNostroBalance) })
-    .where(eq(nostroAccounts.id, nostroAccountId));
+    .where(and(eq(nostroAccounts.id, nostroAccountId), eq(nostroAccounts.tenantId, tenantId)));
 
   // Credit the customer account
   const current   = parseFloat(account.currentBalance ?? "0");
@@ -90,7 +90,7 @@ export async function POST(
       currentBalance:   newCurrent.toFixed(4),
       availableBalance: newAvailable.toFixed(4),
     })
-    .where(eq(accounts.id, id));
+    .where(and(eq(accounts.id, id), eq(accounts.tenantId, tenantId)));
 
   await writeAuditLog({
     tenantId,

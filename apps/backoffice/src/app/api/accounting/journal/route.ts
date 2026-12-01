@@ -1,8 +1,8 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
-import { db, journalEntries, journalLines, chartOfAccounts } from "@pangea/db";
-import { eq, desc, count } from "drizzle-orm";
-import { ok, unauthorized, err } from "@/lib/api/response";
+import { db, journalEntries, journalLines, chartOfAccounts, transactions } from "@pangea/db";
+import { eq, and, inArray, desc, count } from "drizzle-orm";
+import { ok, unauthorized, err, notFound } from "@/lib/api/response";
 import { randomUUID } from "crypto";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 
@@ -70,6 +70,20 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  if (body.transactionId != null) {
+    const [transaction] = await db.select({ id: transactions.id }).from(transactions)
+      .where(and(eq(transactions.id, body.transactionId), eq(transactions.tenantId, tenantId)))
+      .limit(1);
+    if (!transaction) return notFound("Transaction");
+  }
+
+  const accountIds = [...new Set(body.lines.map((line) => line.accountId))];
+  if (accountIds.length > 0) {
+    const ownedAccounts = await db.select({ id: chartOfAccounts.id }).from(chartOfAccounts)
+      .where(and(inArray(chartOfAccounts.id, accountIds), eq(chartOfAccounts.tenantId, tenantId)));
+    if (ownedAccounts.length !== accountIds.length) return notFound("Account");
+  }
+
   const [{ total }] = await db
     .select({ total: count() })
     .from(journalEntries)
@@ -114,7 +128,7 @@ export async function POST(req: NextRequest) {
     const [account] = await db
       .select({ accountType: chartOfAccounts.accountType, balance: chartOfAccounts.balance })
       .from(chartOfAccounts)
-      .where(eq(chartOfAccounts.id, line.accountId))
+      .where(and(eq(chartOfAccounts.id, line.accountId), eq(chartOfAccounts.tenantId, tenantId)))
       .limit(1);
 
     if (account) {
@@ -126,7 +140,7 @@ export async function POST(req: NextRequest) {
 
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       await (db.update(chartOfAccounts) as any).set({ balance: String(newBalance) })
-        .where(eq(chartOfAccounts.id, line.accountId));
+        .where(and(eq(chartOfAccounts.id, line.accountId), eq(chartOfAccounts.tenantId, tenantId)));
     }
   }
 

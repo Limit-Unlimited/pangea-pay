@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { auth } from "@/auth";
 import { db, complianceAlerts, customers, transactions } from "@pangea/db";
 import { eq, and, desc, like, or, count } from "drizzle-orm";
-import { ok, unauthorized } from "@/lib/api/response";
+import { ok, unauthorized, notFound } from "@/lib/api/response";
 import { randomUUID } from "crypto";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 
@@ -48,7 +48,7 @@ export async function GET(req: NextRequest) {
         customerRef:  customers.customerRef,
       })
       .from(complianceAlerts)
-      .leftJoin(customers, eq(customers.id, complianceAlerts.customerId))
+      .leftJoin(customers, and(eq(customers.id, complianceAlerts.customerId), eq(customers.tenantId, tenantId)))
       .where(where)
       .orderBy(desc(complianceAlerts.createdAt))
       .limit(limit)
@@ -75,6 +75,18 @@ export async function POST(req: NextRequest) {
     severity?: "low" | "medium" | "high" | "critical";
     triggerDetails?: string;
   };
+
+  const [customer] = await db.select({ id: customers.id }).from(customers)
+    .where(and(eq(customers.id, body.customerId), eq(customers.tenantId, tenantId)))
+    .limit(1);
+  if (!customer) return notFound("Customer");
+
+  if (body.transactionId != null) {
+    const [transaction] = await db.select({ id: transactions.id }).from(transactions)
+      .where(and(eq(transactions.id, body.transactionId), eq(transactions.tenantId, tenantId)))
+      .limit(1);
+    if (!transaction) return notFound("Transaction");
+  }
 
   // Generate sequential ref
   const [{ total }] = await db

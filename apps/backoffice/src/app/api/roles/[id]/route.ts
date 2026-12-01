@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { eq, and } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 import { auth } from "@/auth";
 import { db, roles, rolePermissions, permissions } from "@pangea/db";
 import { writeAuditLog } from "@/lib/audit/audit.service";
@@ -65,11 +65,15 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (fields.status       !== undefined) updateFields.status       = fields.status;
 
   if (Object.keys(updateFields).length > 0) {
-    await db.update(roles).set({ ...updateFields, updatedAt: new Date() } as any).where(eq(roles.id, id));
+    await db.update(roles).set({ ...updateFields, updatedAt: new Date() } as any).where(and(eq(roles.id, id), eq(roles.tenantId, session.user.tenantId)));
   }
 
   if (permissionIds !== undefined) {
-    await db.delete(rolePermissions).where(eq(rolePermissions.roleId, id));
+    await db.delete(rolePermissions).where(and(
+      eq(rolePermissions.roleId, id),
+      inArray(rolePermissions.roleId, db.select({ id: roles.id }).from(roles)
+        .where(eq(roles.tenantId, session.user.tenantId))),
+    ));
     if (permissionIds.length > 0) {
       await db.insert(rolePermissions).values(permissionIds.map((permissionId) => ({ roleId: id, permissionId })));
     }
@@ -100,7 +104,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
   if (!role) return notFound("Role");
   if (role.isSystem) return err("System roles cannot be deleted.", 403);
 
-  await db.update(roles).set({ status: "inactive", updatedAt: new Date() }).where(eq(roles.id, id));
+  await db.update(roles).set({ status: "inactive", updatedAt: new Date() }).where(and(eq(roles.id, id), eq(roles.tenantId, session.user.tenantId)));
 
   await writeAuditLog({
     actorId: session.user.id, actorEmail: session.user.email, tenantId: session.user.tenantId,

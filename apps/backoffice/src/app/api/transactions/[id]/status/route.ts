@@ -38,41 +38,46 @@ const ACTION_STATUS: Record<string, string> = {
  * Moves the money for a held internal transfer. Returns an error message
  * if it cannot be settled, or null once both balances are updated.
  */
-async function settleHeldInternalTransfer(txn: typeof transactions.$inferSelect): Promise<string | null> {
-  if (!txn.fromAccountId || !txn.beneficiaryId) return "The transfer has no source account or beneficiary.";
+async function settleHeldInternalTransfer(txn: typeof transactions.$inferSelect): Promise<{ message: string; status: number } | null> {
+  if (!txn.fromAccountId || !txn.beneficiaryId) return { message: "The transfer has no source account or beneficiary.", status: 422 };
   const [beneficiary] = await db.select({ pangeaAccountId: beneficiaries.pangeaAccountId })
-    .from(beneficiaries).where(eq(beneficiaries.id, txn.beneficiaryId)).limit(1);
-  if (!beneficiary?.pangeaAccountId) return "The beneficiary is no longer linked to a Pangea account.";
+    .from(beneficiaries).where(and(eq(beneficiaries.id, txn.beneficiaryId), eq(beneficiaries.tenantId, txn.tenantId), eq(beneficiaries.customerId, txn.customerId))).limit(1);
+  if (!beneficiary) return { message: "Beneficiary not found", status: 404 };
+  if (!beneficiary.pangeaAccountId) return { message: "The beneficiary is no longer linked to a Pangea account.", status: 422 };
 
   const amount = parseFloat(txn.sendAmount);
-  class Abort extends Error {}
+  class Abort extends Error {
+    constructor(message: string, readonly status = 422) {
+      super(message);
+    }
+  }
   try {
     return await db.transaction(async (tx) => {
       // Claim the transfer first, so two releases at once cannot settle it twice.
       const [claim] = await tx.update(transactions)
         .set({ status: "completed" })
-        .where(and(eq(transactions.id, txn.id), eq(transactions.status, "on_hold")));
+        .where(and(eq(transactions.id, txn.id), eq(transactions.tenantId, txn.tenantId), eq(transactions.status, "on_hold")));
       if (claim.affectedRows !== 1) throw new Abort("The transfer is no longer on hold.");
 
-      const [from] = await tx.select().from(accounts).where(eq(accounts.id, txn.fromAccountId!)).limit(1);
-      const [to]   = await tx.select().from(accounts).where(eq(accounts.id, beneficiary.pangeaAccountId!)).limit(1);
+      const [from] = await tx.select().from(accounts).where(and(eq(accounts.id, txn.fromAccountId!), eq(accounts.tenantId, txn.tenantId), eq(accounts.customerId, txn.customerId))).limit(1);
+      const [to]   = await tx.select().from(accounts).where(and(eq(accounts.id, beneficiary.pangeaAccountId!), eq(accounts.tenantId, txn.tenantId))).limit(1);
       // Throwing rolls back the claim, leaving the transfer on hold.
-      if (!from || !to) throw new Abort("One of the accounts no longer exists.");
+      if (!from || !to) throw new Abort("Account not found", 404);
       if (from.status !== "active" || to.status !== "active") throw new Abort("One of the accounts is not active.");
       if (parseFloat(from.availableBalance ?? "0") < amount) throw new Abort("The customer's account no longer has enough available balance.");
 
       await tx.update(accounts).set({
         currentBalance:   (parseFloat(from.currentBalance ?? "0") - amount).toFixed(4),
         availableBalance: (parseFloat(from.availableBalance ?? "0") - amount).toFixed(4),
-      }).where(eq(accounts.id, from.id));
+      }).where(and(eq(accounts.id, from.id), eq(accounts.tenantId, txn.tenantId)));
       await tx.update(accounts).set({
         currentBalance:   (parseFloat(to.currentBalance ?? "0") + amount).toFixed(4),
         availableBalance: (parseFloat(to.availableBalance ?? "0") + amount).toFixed(4),
-      }).where(eq(accounts.id, to.id));
+      }).where(and(eq(accounts.id, to.id), eq(accounts.tenantId, txn.tenantId)));
       return null;
     });
   } catch (e) {
-    if (e instanceof Abort) return e.message;
+    if (e instanceof Abort) return { message: e.message, status: e.status };
     throw e;
   }
 }
@@ -124,7 +129,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   const settleInternal = action === "release" && txn.payoutMethod === "internal" && txn.providerName === "pangea_internal";
   if (settleInternal) {
     const settled = await settleHeldInternalTransfer(txn);
-    if (settled) return err(settled, 422);
+    if (settled) return err(settled.message, settled.status);
   }
 
   const newStatus = settleInternal ? "completed" : ACTION_STATUS[action];
@@ -175,7 +180,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     updateFields.cancellationReason  = reason;
   }
 
-  await db.update(transactions).set(updateFields).where(eq(transactions.id, id));
+  await db.update(transactions).set(updateFields).where(and(eq(transactions.id, id), eq(transactions.tenantId, session.user.tenantId)));
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   await (db.insert(transactionStatusHistory) as any).values({
@@ -213,13 +218,13 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       const [webUser] = await db
         .select({ email: webUsers.email })
         .from(webUsers)
-        .where(eq(webUsers.customerId, txn.customerId))
+        .where(and(eq(webUsers.customerId, txn.customerId), eq(webUsers.tenantId, session.user.tenantId)))
         .limit(1);
 
       const [customer] = await db
         .select({ firstName: customers.firstName, email: customers.email })
         .from(customers)
-        .where(eq(customers.id, txn.customerId))
+        .where(and(eq(customers.id, txn.customerId), eq(customers.tenantId, session.user.tenantId)))
         .limit(1);
 
       const toEmail = webUser?.email ?? customer?.email;

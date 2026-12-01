@@ -1,8 +1,8 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
-import { db, complianceCases, customers } from "@pangea/db";
+import { db, complianceCases, customers, users } from "@pangea/db";
 import { eq, and, desc, like, or, count } from "drizzle-orm";
-import { ok, unauthorized, err } from "@/lib/api/response";
+import { ok, unauthorized, err, notFound } from "@/lib/api/response";
 import { randomUUID } from "crypto";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 
@@ -47,7 +47,7 @@ export async function GET(req: NextRequest) {
         customerRef:  customers.customerRef,
       })
       .from(complianceCases)
-      .leftJoin(customers, eq(customers.id, complianceCases.customerId))
+      .leftJoin(customers, and(eq(customers.id, complianceCases.customerId), eq(customers.tenantId, tenantId)))
       .where(where)
       .orderBy(desc(complianceCases.openedAt))
       .limit(limit)
@@ -77,6 +77,18 @@ export async function POST(req: NextRequest) {
 
   if (!body.customerId || !body.title) {
     return err("customerId and title are required");
+  }
+
+  const [customer] = await db.select({ id: customers.id }).from(customers)
+    .where(and(eq(customers.id, body.customerId), eq(customers.tenantId, tenantId)))
+    .limit(1);
+  if (!customer) return notFound("Customer");
+
+  if (body.assignedTo != null) {
+    const [assignee] = await db.select({ id: users.id }).from(users)
+      .where(and(eq(users.id, body.assignedTo), eq(users.tenantId, tenantId)))
+      .limit(1);
+    if (!assignee) return notFound("Assignee");
   }
 
   const [{ total }] = await db

@@ -81,7 +81,7 @@ export async function POST(req: NextRequest) {
   if (!role) return err("Role not found", 404);
 
   // Check email not already registered
-  const [existing] = await db.select({ id: users.id }).from(users).where(eq(users.email, email.toLowerCase())).limit(1);
+  const [existing] = await db.select({ id: users.id }).from(users).where(and(eq(users.email, email.toLowerCase()), eq(users.tenantId, session.user.tenantId))).limit(1);
   if (existing) return err("A user with this email address already exists.", 409);
 
   // Generate a temporary password
@@ -89,18 +89,26 @@ export async function POST(req: NextRequest) {
   const passwordHash = await hashPassword(tempPassword);
 
   const userId = randomUUID();
-  await db.insert(users).values({
-    id:          userId,
-    tenantId:    session.user.tenantId,
-    email:       email.toLowerCase(),
-    firstName,
-    lastName,
-    jobTitle:    jobTitle ?? null,
-    department:  department ?? null,
-    status:      "invited",
-    passwordHash,
-    invitedAt:   new Date(),
-  });
+  try {
+    await db.insert(users).values({
+      id:          userId,
+      tenantId:    session.user.tenantId,
+      email:       email.toLowerCase(),
+      firstName,
+      lastName,
+      jobTitle:    jobTitle ?? null,
+      department:  department ?? null,
+      status:      "invited",
+      passwordHash,
+      invitedAt:   new Date(),
+    });
+  } catch (error) {
+    if ((error as { code?: string }).code === "ER_DUP_ENTRY" ||
+        (error as { cause?: { code?: string } }).cause?.code === "ER_DUP_ENTRY") {
+      return err("Unable to invite a user with this email address.", 409);
+    }
+    throw error;
+  }
 
   await db.insert(userRoles).values({
     userId,

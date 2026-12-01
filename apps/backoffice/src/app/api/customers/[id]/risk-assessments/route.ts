@@ -37,7 +37,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const assessments = await db
     .select()
     .from(customerRiskAssessments)
-    .where(eq(customerRiskAssessments.customerId, id))
+    .where(and(eq(customerRiskAssessments.customerId, id), eq(customerRiskAssessments.tenantId, session.user.tenantId)))
     .orderBy(desc(customerRiskAssessments.createdAt));
 
   return ok(assessments);
@@ -89,7 +89,7 @@ export async function POST(req: NextRequest, { params }: Params) {
   await db
     .update(customers)
     .set({ riskCategory, nextReviewDue: reviewDate })
-    .where(eq(customers.id, id));
+    .where(and(eq(customers.id, id), eq(customers.tenantId, session.user.tenantId)));
 
   await writeAuditLog({
     actorId:    session.user.id,

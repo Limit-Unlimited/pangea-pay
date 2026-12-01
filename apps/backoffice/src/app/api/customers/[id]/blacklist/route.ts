@@ -44,7 +44,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       blacklistedAt:   parsed.data.blacklisted ? new Date() : null,
       blacklistedBy:   parsed.data.blacklisted ? session.user.id : null,
     })
-    .where(eq(customers.id, id));
+    .where(and(eq(customers.id, id), eq(customers.tenantId, session.user.tenantId)));
 
   await writeAuditLog({
     actorId:    session.user.id,

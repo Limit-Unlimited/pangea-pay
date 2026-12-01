@@ -154,7 +154,7 @@ export async function POST(req: NextRequest) {
     matchedRows:  matched,
     unmatchedRows: unmatched,
     processedAt:  new Date(),
-  }).where(eq(reconciliationUploads.id, uploadId));
+  }).where(and(eq(reconciliationUploads.id, uploadId), eq(reconciliationUploads.tenantId, session.user.tenantId)));
 
   await writeAuditLog({
     actorId:    session.user.id,

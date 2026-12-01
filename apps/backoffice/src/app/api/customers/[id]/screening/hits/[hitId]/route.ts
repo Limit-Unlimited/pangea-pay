@@ -1,9 +1,11 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
+import { eq, and } from "drizzle-orm";
+import { db, customers } from "@pangea/db";
 import { auth } from "@/auth";
 import { decideHit, ScreeningError } from "@pangea/sanctions";
 import { writeAuditLog } from "@/lib/audit/audit.service";
-import { ok, err, unauthorized } from "@/lib/api/response";
+import { ok, err, unauthorized, notFound } from "@/lib/api/response";
 
 const decisionSchema = z.object({
   decision: z.enum(["false_positive", "true_match"]),
@@ -22,6 +24,11 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   const body = await req.json().catch(() => null);
   const parsed = decisionSchema.safeParse(body ?? {});
   if (!parsed.success) return err(parsed.error.issues[0]?.message ?? "Invalid request");
+
+  const [customer] = await db.select({ id: customers.id }).from(customers)
+    .where(and(eq(customers.id, id), eq(customers.tenantId, session.user.tenantId)))
+    .limit(1);
+  if (!customer) return notFound("Customer");
 
   let result;
   try {

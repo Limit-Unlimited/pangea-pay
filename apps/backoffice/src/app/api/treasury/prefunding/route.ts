@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
 import { db, prefundingRecords, nostroAccounts } from "@pangea/db";
-import { eq, count, desc } from "drizzle-orm";
+import { eq, and, count, desc } from "drizzle-orm";
 import { ok, unauthorized, err, notFound } from "@/lib/api/response";
 import { randomUUID } from "crypto";
 import { writeAuditLog } from "@/lib/audit/audit.service";
@@ -27,7 +27,7 @@ export async function GET(_req: NextRequest) {
       accountRef:      nostroAccounts.accountRef,
     })
     .from(prefundingRecords)
-    .leftJoin(nostroAccounts, eq(nostroAccounts.id, prefundingRecords.nostroAccountId))
+    .leftJoin(nostroAccounts, and(eq(nostroAccounts.id, prefundingRecords.nostroAccountId), eq(nostroAccounts.tenantId, tenantId)))
     .where(eq(prefundingRecords.tenantId, tenantId))
     .orderBy(desc(prefundingRecords.valueDate));
 
@@ -55,7 +55,7 @@ export async function POST(req: NextRequest) {
   const [account] = await db
     .select()
     .from(nostroAccounts)
-    .where(eq(nostroAccounts.id, body.nostroAccountId))
+    .where(and(eq(nostroAccounts.id, body.nostroAccountId), eq(nostroAccounts.tenantId, tenantId)))
     .limit(1);
 
   if (!account || account.tenantId !== tenantId) return notFound("Nostro account");

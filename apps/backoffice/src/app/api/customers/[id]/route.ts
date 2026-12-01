@@ -84,7 +84,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   await db
     .update(customers)
     .set(updates as any)
-    .where(eq(customers.id, id));
+    .where(and(eq(customers.id, id), eq(customers.tenantId, session.user.tenantId)));
 
   await writeAuditLog({
     actorId:    session.user.id,

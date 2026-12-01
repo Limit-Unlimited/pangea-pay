@@ -48,8 +48,8 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   const assignedRoles = await db
     .select({ id: roles.id, name: roles.name, isPrivileged: roles.isPrivileged })
     .from(userRoles)
-    .innerJoin(roles, eq(userRoles.roleId, roles.id))
-    .where(eq(userRoles.userId, id));
+    .innerJoin(roles, and(eq(userRoles.roleId, roles.id), eq(roles.tenantId, session.user.tenantId)))
+    .where(and(eq(userRoles.userId, id), eq(userRoles.tenantId, session.user.tenantId)));
 
   return ok({ ...user, roles: assignedRoles });
 }
@@ -93,7 +93,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   }
 
   if (Object.keys(updateFields).length > 0) {
-    await db.update(users).set({ ...updateFields, updatedAt: new Date() } as any).where(eq(users.id, id));
+    await db.update(users).set({ ...updateFields, updatedAt: new Date() } as any).where(and(eq(users.id, id), eq(users.tenantId, session.user.tenantId)));
   }
 
   // Update role assignment if provided
@@ -103,7 +103,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       .limit(1);
     if (!role) return err("Role not found", 404);
 
-    await db.delete(userRoles).where(eq(userRoles.userId, id));
+    await db.delete(userRoles).where(and(eq(userRoles.userId, id), eq(userRoles.tenantId, session.user.tenantId)));
     await db.insert(userRoles).values({
       userId:     id,
       roleId:     role.id,

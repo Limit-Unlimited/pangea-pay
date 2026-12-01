@@ -5,7 +5,7 @@ import { auth } from "@/auth";
 import { db, customers, beneficiaries, customerScreeningResults, sanctionScreeningHits, sanctionLists, users } from "@pangea/db";
 import { screenCustomer, screenBeneficiary, ScreeningError } from "@pangea/sanctions";
 import { writeAuditLog } from "@/lib/audit/audit.service";
-import { ok, err, unauthorized } from "@/lib/api/response";
+import { ok, err, unauthorized, notFound } from "@/lib/api/response";
 
 // Only sanctions screening runs against real data so far. PEP screening is
 // phase 2; adverse media and internal watchlist have no source yet.
@@ -47,8 +47,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
       beneficiaryStatus: beneficiaries.status,
     })
     .from(customerScreeningResults)
-    .leftJoin(beneficiaries, eq(beneficiaries.id, customerScreeningResults.beneficiaryId))
-    .where(eq(customerScreeningResults.customerId, id))
+    .leftJoin(beneficiaries, and(eq(beneficiaries.id, customerScreeningResults.beneficiaryId), eq(beneficiaries.tenantId, session.user.tenantId), eq(beneficiaries.customerId, id)))
+    .where(and(eq(customerScreeningResults.customerId, id), eq(customerScreeningResults.tenantId, session.user.tenantId)))
     .orderBy(desc(customerScreeningResults.screenedAt), desc(customerScreeningResults.createdAt));
   const results = rows.map((r) => ({
     ...r.result,
@@ -68,9 +68,10 @@ export async function GET(_req: NextRequest, { params }: Params) {
         })
         .from(sanctionScreeningHits)
         .leftJoin(sanctionLists, eq(sanctionLists.code, sanctionScreeningHits.listCode))
-        .leftJoin(users, eq(users.id, sanctionScreeningHits.decidedBy))
+        .leftJoin(users, and(eq(users.id, sanctionScreeningHits.decidedBy), eq(users.tenantId, session.user.tenantId)))
         .where(and(
           eq(sanctionScreeningHits.tenantId, session.user.tenantId),
+          eq(sanctionScreeningHits.customerId, id),
           inArray(sanctionScreeningHits.screeningResultId, results.map((r) => r.id)),
         ))
         .orderBy(desc(sanctionScreeningHits.score))
@@ -107,6 +108,11 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   const { beneficiaryId } = parsed.data;
   if (beneficiaryId) {
+    const [customer] = await db.select({ id: customers.id }).from(customers)
+      .where(and(eq(customers.id, id), eq(customers.tenantId, session.user.tenantId)))
+      .limit(1);
+    if (!customer) return notFound("Customer");
+
     const [owned] = await db.select({ id: beneficiaries.id }).from(beneficiaries)
       .where(and(eq(beneficiaries.id, beneficiaryId), eq(beneficiaries.customerId, id), eq(beneficiaries.tenantId, session.user.tenantId)))
       .limit(1);

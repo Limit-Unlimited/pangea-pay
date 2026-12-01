@@ -87,7 +87,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     update.status = "active";
   }
 
-  await db.update(customers).set(update).where(eq(customers.id, id));
+  await db.update(customers).set(update).where(and(eq(customers.id, id), eq(customers.tenantId, session.user.tenantId)));
 
   await writeAuditLog({
     actorId:    session.user.id,
@@ -107,7 +107,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     const [webUser] = await db
       .select({ email: webUsers.email })
       .from(webUsers)
-      .where(eq(webUsers.customerId, id))
+      .where(and(eq(webUsers.customerId, id), eq(webUsers.tenantId, session.user.tenantId)))
       .limit(1);
 
     const toEmail = webUser?.email ?? existing.email;
