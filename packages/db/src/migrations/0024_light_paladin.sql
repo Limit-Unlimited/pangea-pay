@@ -14,7 +14,7 @@ ALTER TABLE `accounts` DROP FOREIGN KEY `accounts_customer_id_customers_id_fk`;
 --> statement-breakpoint
 ALTER TABLE `beneficiaries` DROP FOREIGN KEY `beneficiaries_customer_id_customers_id_fk`;
 --> statement-breakpoint
-ALTER TABLE `web_user_customer_links` DROP FOREIGN KEY `web_user_customer_links_user_id_web_users_id_fk`;
+ALTER TABLE `web_user_customer_links` DROP FOREIGN KEY `wucl_user_fk`;
 --> statement-breakpoint
 ALTER TABLE `web_user_sessions` DROP FOREIGN KEY `web_user_sessions_user_id_web_users_id_fk`;
 --> statement-breakpoint
@@ -51,4 +51,6 @@ ALTER TABLE `api_access_tokens` ADD CONSTRAINT `api_access_tokens_consumer_id_ap
 ALTER TABLE `idempotency_keys` ADD CONSTRAINT `idempotency_keys_consumer_id_api_consumers_id_fk` FOREIGN KEY (`consumer_id`) REFERENCES `api_consumers`(`id`) ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE `reconciliation_items` ADD CONSTRAINT `reconciliation_items_upload_id_reconciliation_uploads_id_fk` FOREIGN KEY (`upload_id`) REFERENCES `reconciliation_uploads`(`id`) ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE `sanction_screening_hits` ADD CONSTRAINT `ssh_result_fk` FOREIGN KEY (`screening_result_id`) REFERENCES `customer_screening_results`(`id`) ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE `sanction_screening_hits` ADD CONSTRAINT `ssh_customer_fk` FOREIGN KEY (`customer_id`) REFERENCES `customers`(`id`) ON DELETE restrict ON UPDATE no action;
+ALTER TABLE `sanction_screening_hits` ADD CONSTRAINT `ssh_customer_fk` FOREIGN KEY (`customer_id`) REFERENCES `customers`(`id`) ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE `web_user_customer_links` DROP FOREIGN KEY `wucl_customer_fk`;--> statement-breakpoint
+ALTER TABLE `web_user_customer_links` ADD CONSTRAINT `web_user_customer_links_customer_id_customers_id_fk` FOREIGN KEY (`customer_id`) REFERENCES `customers`(`id`) ON DELETE no action ON UPDATE no action;
