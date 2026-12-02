@@ -1,4 +1,4 @@
-const scale = 10_000n;
+const scale = BigInt(10_000);
 const decimal = /^-?\d+(?:\.\d{1,4})?$(?![\s\S])/;
 
 export function validate(value: string): boolean {
@@ -14,8 +14,8 @@ export function parse(value: string): bigint {
 }
 
 export function format(units: bigint): string {
-  const magnitude = units < 0n ? -units : units;
-  return `${units < 0n ? "-" : ""}${magnitude / scale}.${String(magnitude % scale).padStart(4, "0")}`;
+  const magnitude = units < BigInt(0) ? -units : units;
+  return `${units < BigInt(0) ? "-" : ""}${magnitude / scale}.${String(magnitude % scale).padStart(4, "0")}`;
 }
 
 export function add(left: string, right: string): string {
@@ -28,5 +28,5 @@ export function sub(left: string, right: string): string {
 
 export function compare(left: string, right: string): -1 | 0 | 1 {
   const difference = parse(left) - parse(right);
-  return difference < 0n ? -1 : difference > 0n ? 1 : 0;
+  return difference < BigInt(0) ? -1 : difference > BigInt(0) ? 1 : 0;
 }

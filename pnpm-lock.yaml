@@ -29,6 +29,9 @@ importers:
       '@pangea/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@pangea/ledger':
+        specifier: workspace:*
+        version: link:../../packages/ledger
       '@pangea/sanctions':
         specifier: workspace:*
         version: link:../../packages/sanctions
@@ -135,6 +138,9 @@ importers:
       '@pangea/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@pangea/ledger':
+        specifier: workspace:*
+        version: link:../../packages/ledger
       '@pangea/sanctions':
         specifier: workspace:*
         version: link:../../packages/sanctions
@@ -199,6 +205,9 @@ importers:
       '@pangea/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@pangea/ledger':
+        specifier: workspace:*
+        version: link:../../packages/ledger
       '@pangea/sanctions':
         specifier: workspace:*
         version: link:../../packages/sanctions

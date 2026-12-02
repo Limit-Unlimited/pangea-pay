@@ -36,7 +36,7 @@ function resourceId(value: number | undefined): number {
 function checkMoney(money: Money, currency: string, allowZero = false): bigint {
   if (money.currency !== currency) throw new Error("Amount currency does not match the wallet");
   const units = parse(money.amount);
-  if (units < 0n || (!allowZero && units === 0n) || units > 999_999_999_999_999_999n) {
+  if (units < BigInt(0) || (!allowZero && units === BigInt(0)) || units > BigInt("999999999999999999")) {
     throw new Error("Amount is outside the supported range");
   }
   return units;
@@ -108,7 +108,8 @@ export class FineractLedger implements Ledger {
     }
     const result = await this.client.request<ResourceIds>(
       tenant, "POST", `${savingsPath(wallet)}/transactions?command=holdAmount`, {
-        transactionDate: today(), ...dateOptions, transactionAmount: amount.amount, reasonForBlock: reason,
+        transactionDate: transaction.createdAt.toISOString().slice(0, 10),
+        ...dateOptions, transactionAmount: amount.amount, reasonForBlock: reason,
       }, `${transactionId}:reserve`,
     );
     const fineractHoldId = resourceId(result?.entityId);
@@ -131,17 +132,25 @@ export class FineractLedger implements Ledger {
     // Keep the hold record until both writes succeed so a retry can replay each step.
     await this.postMovement(tenant, wallet, "withdrawal", principal.amount, this.config.paymentTypeIds.withdrawal,
       `${transactionId}:settle:withdraw-principal`);
-    if (feeUnits > 0n) {
+    if (feeUnits > BigInt(0)) {
       await this.postMovement(tenant, wallet, "withdrawal", fee.amount, this.config.paymentTypeIds.fee,
         `${transactionId}:settle:withdraw-fee`);
     }
     await this.finishHold(hold, "settled");
   }
 
-  async release({ tenantId, transactionId, accountId }: LedgerInput<"release">): Promise<void> {
-    const { tenant, wallet } = await this.context(tenantId, accountId);
-    const hold = await this.requireHold(tenantId, transactionId, accountId);
+  async release({ tenantId, transactionId, accountId, reconcileReserve }: LedgerInput<"release">): Promise<void> {
+    let hold = await this.findHold(tenantId, transactionId);
+    if (!hold && reconcileReserve) {
+      // A reserve can succeed remotely before its response or local hold record is lost.
+      // Replay the same key to recover the hold ID, then release it.
+      await this.reserve({ tenantId, transactionId, accountId, ...reconcileReserve });
+      hold = await this.requireHold(tenantId, transactionId, accountId);
+    }
+    if (!hold) return;
+    if (hold.accountId !== accountId) throw new Error("Hold belongs to another account");
     if (hold.status !== "held") return;
+    const { tenant, wallet } = await this.context(tenantId, accountId);
     await this.releaseRemote(tenant, wallet, hold);
     await this.finishHold(hold, "released");
   }
@@ -208,7 +217,7 @@ export class FineractLedger implements Ledger {
 
   private async requireWallet(tenantId: string, accountId: string): Promise<Wallet> {
     const wallet = await this.findWallet(tenantId, accountId);
-    if (!wallet) throw new Error("Wallet is not mapped to Fineract");
+    if (!wallet) throw new FineractError("Wallet is not yet mapped to Fineract", null, null, true);
     return wallet;
   }
 

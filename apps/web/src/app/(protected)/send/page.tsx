@@ -11,7 +11,7 @@ import { Alert } from "@/components/ui/alert";
 
 type Account = {
   id: string; accountNumber: string; currency: string;
-  accountType: string; availableBalance: string; status: string;
+  accountType: string; availableBalance: string; status: string; ledgerBacked?: boolean;
 };
 type Beneficiary = {
   id: string; displayName: string; bankName: string | null;
@@ -104,7 +104,7 @@ export default function SendPage() {
     if (!selectedAccount || !selectedBenef) return;
     const amt = parseFloat(amount);
     if (!amt || amt <= 0) { setError("Enter a valid amount."); return; }
-    if (amt > parseFloat(selectedAccount.availableBalance)) { setError("Insufficient available balance."); return; }
+    if (!selectedAccount.ledgerBacked && amt > parseFloat(selectedAccount.availableBalance)) { setError("Insufficient available balance."); return; }
 
     setLoading(true); setError("");
 

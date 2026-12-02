@@ -45,7 +45,7 @@ beforeEach(() => {
   mocks.query.tenants.findFirst.mockResolvedValue({ ledgerProvider: "fineract", fineractTenantIdentifier: "tenant" });
   mocks.query.accounts.findFirst.mockResolvedValue({ customerId: "customer", currency: "GBP" });
   mocks.query.customers.findFirst.mockResolvedValue({ id: "customer" });
-  mocks.query.transactions.findFirst.mockResolvedValue({ id: "txn" });
+  mocks.query.transactions.findFirst.mockResolvedValue({ id: "txn", createdAt: new Date(date) });
   mocks.query.ledgerWallets.findFirst.mockResolvedValue(wallet);
   mocks.query.ledgerHolds.findFirst.mockResolvedValue(hold);
   mocks.insert.mockReturnValue({ values: mocks.values });
@@ -104,6 +104,26 @@ describe("Fineract ledger", () => {
     }, "txn:reserve");
     const { id: _id, ...stored } = hold;
     expect(mocks.values).toHaveBeenCalledWith(stored);
+  });
+
+  it("treats release without a hold as a no-op", async () => {
+    mocks.query.ledgerHolds.findFirst.mockResolvedValue(undefined);
+    await expect(ledger.release({ ...transaction, reason: "Cancelled" })).resolves.toBeUndefined();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("replays the original reserve to recover an unrecorded hold and releases it", async () => {
+    mocks.query.ledgerHolds.findFirst.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined);
+    vi.setSystemTime(new Date("2026-12-03T10:00:00Z"));
+    request.mockResolvedValueOnce({ entityId: 9 });
+    await ledger.release({
+      ...transaction, reason: "Ledger unavailable", reconcileReserve: { amount, reason: "Payout" },
+    });
+    expect(request).toHaveBeenNthCalledWith(1, "tenant", "POST", "/savingsaccounts/8/transactions?command=holdAmount", {
+      transactionDate: date, ...dateOptions, transactionAmount: amount.amount, reasonForBlock: "Payout",
+    }, "txn:reserve");
+    expect(request).toHaveBeenNthCalledWith(2, "tenant", "POST",
+      "/savingsaccounts/8/transactions/9?command=releaseAmount", {}, "txn:release");
   });
 
   it("releases using the stored hold ID and marks the hold released", async () => {

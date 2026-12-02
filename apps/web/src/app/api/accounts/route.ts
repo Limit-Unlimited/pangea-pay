@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { enqueue, usesFineract } from "@pangea/ledger";
 import { NextRequest } from "next/server";
 import { eq, and, desc, ne } from "drizzle-orm";
 import { z } from "zod";
@@ -39,7 +41,9 @@ export async function GET() {
     )
     .orderBy(desc(accounts.createdAt));
 
-  return ok(rows);
+  return ok(rows.length && await usesFineract(webUser.tenantId)
+    ? rows.map((account) => ({ ...account, ledgerBacked: true }))
+    : rows);
 }
 
 const openSchema = z.object({
@@ -102,16 +106,35 @@ export async function POST(req: NextRequest) {
 
   const accountNumber = await nextReference("ACC");
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await (db.insert(accounts) as any).values({
+  const newAccount = {
     tenantId:    webUser.tenantId,
     customerId,
     accountNumber,
     accountType,
     currency,
-    status:      "pending",
+    status:      "pending" as const,
     openDate:    new Date().toISOString().split("T")[0],
-  });
+  };
+
+  if (await usesFineract(newAccount.tenantId)) {
+    const accountId = randomUUID();
+    const profile = await db.query.customers.findFirst({
+      where: and(eq(customers.id, customerId), eq(customers.tenantId, newAccount.tenantId)),
+    });
+    if (!profile) return err("Customer not found", 404);
+    const customerName = profile.legalEntityName
+      || [profile.firstName, profile.lastName].filter(Boolean).join(" ")
+      || profile.customerRef;
+    await db.transaction(async (tx) => {
+      await tx.insert(accounts).values({ ...newAccount, id: accountId, openDate: new Date(newAccount.openDate) });
+      await enqueue("openWallet", {
+        tenantId: newAccount.tenantId, accountId, customerId: customerId, customerName, currency: newAccount.currency,
+      }, `${accountId}:open`, tx);
+    });
+  } else {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await (db.insert(accounts) as any).values(newAccount);
+  }
 
   const [created] = await db
     .select()

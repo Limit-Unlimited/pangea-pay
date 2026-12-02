@@ -1,3 +1,4 @@
+import { enqueuePaymentOutcome, usesFineract } from "@pangea/ledger";
 import { NextRequest, NextResponse } from "next/server";
 import { db, transactions, transactionStatusHistory, customers, beneficiaries } from "@pangea/db";
 import { eq, and } from "drizzle-orm";
@@ -94,7 +95,31 @@ const REMIT_TYPE_TO_PURPOSE: Record<string, SubmitPaymentInput["remitPurpose"]> 
   GR04: "goods_export",
 };
 
-async function submitPending(tenantId: string) {
+async function recordStatus(
+  txn: typeof transactions.$inferSelect,
+  updates: Partial<typeof transactions.$inferInsert> & { status: NonNullable<typeof transactions.$inferInsert.status> },
+  reason: string,
+  fineract: boolean,
+): Promise<boolean> {
+  const { tenantId, id } = txn;
+  const scope = and(eq(transactions.id, id), eq(transactions.tenantId, tenantId));
+  const history = { transactionId: id, tenantId, fromStatus: txn.status, toStatus: updates.status, reason, performedBy: null };
+  if (!fineract) {
+    await db.update(transactions).set(updates).where(scope);
+    await db.insert(transactionStatusHistory).values(history);
+    return true;
+  }
+  return db.transaction(async (tx) => {
+    const [claim] = await tx.update(transactions).set(updates)
+      .where(and(scope, eq(transactions.status, txn.status)));
+    if (claim.affectedRows !== 1) return false;
+    await tx.insert(transactionStatusHistory).values(history);
+    await enqueuePaymentOutcome(txn, updates.status, reason, tx);
+    return true;
+  });
+}
+
+async function submitPending(tenantId: string, fineract: boolean) {
   const pending = await db
     .select()
     .from(transactions)
@@ -131,17 +156,7 @@ async function submitPending(tenantId: string) {
       updateFields.status = result.status; // "pending" or "processing"
     }
 
-    await db.update(transactions).set(updateFields).where(and(eq(transactions.id, txn.id), eq(transactions.tenantId, tenantId)));
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await (db.insert(transactionStatusHistory) as any).values({
-      transactionId: txn.id,
-      tenantId,
-      fromStatus: txn.status,
-      toStatus: updateFields.status,
-      reason: result.message ?? "Submitted to MTB",
-      performedBy: null,
-    });
+    if (!await recordStatus(txn, updateFields, result.message ?? "Submitted to MTB", fineract)) continue;
 
     if (updateFields.status === "failed") {
       await queueWebhookForAll(tenantId, "payment.failed", txn.id, { referenceNumber: txn.referenceNumber, status: "failed" });
@@ -152,7 +167,7 @@ async function submitPending(tenantId: string) {
   return submitted;
 }
 
-async function pollInFlight(tenantId: string) {
+async function pollInFlight(tenantId: string, fineract: boolean) {
   const inFlight = await db
     .select()
     .from(transactions)
@@ -174,17 +189,7 @@ async function pollInFlight(tenantId: string) {
     if (result.status === "completed") updateFields.completedAt = new Date();
     if (result.status === "failed")    { updateFields.failedAt = new Date(); updateFields.failureReason = result.message; }
 
-    await db.update(transactions).set(updateFields).where(and(eq(transactions.id, txn.id), eq(transactions.tenantId, tenantId)));
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await (db.insert(transactionStatusHistory) as any).values({
-      transactionId: txn.id,
-      tenantId,
-      fromStatus: txn.status,
-      toStatus: result.status,
-      reason: result.message ?? "MTB status update",
-      performedBy: null,
-    });
+    if (!await recordStatus(txn, updateFields, result.message ?? "MTB status update", fineract)) continue;
 
     if (TERMINAL_STATUSES.has(result.status)) {
       const eventType = result.status === "completed" ? "payment.completed" : "payment.failed";
@@ -197,8 +202,9 @@ async function pollInFlight(tenantId: string) {
 }
 
 async function processTenant(tenantId: string) {
-  const submitted = await submitPending(tenantId);
-  const updated    = await pollInFlight(tenantId);
+  const fineract = await usesFineract(tenantId);
+  const submitted = await submitPending(tenantId, fineract);
+  const updated = await pollInFlight(tenantId, fineract);
   return { submitted, updated };
 }
 

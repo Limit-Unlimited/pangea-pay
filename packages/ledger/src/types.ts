@@ -17,7 +17,10 @@ export interface Ledger {
   }): Promise<{ externalAccountId: string }>;
   reserve(input: TransactionInput & { amount: Money; reason: string }): Promise<{ holdId: string }>;
   settle(input: TransactionInput & { principal: Money; fee: Money }): Promise<void>;
-  release(input: TransactionInput & { reason: string }): Promise<void>;
+  release(input: TransactionInput & {
+    reason: string;
+    reconcileReserve?: { amount: Money; reason: string };
+  }): Promise<void>;
   fund(input: FundInput): Promise<void>;
   adjust(input: FundInput & { direction: "credit" | "debit" }): Promise<void>;
   transfer(input: TenantInput & {

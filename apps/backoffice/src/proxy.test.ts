@@ -44,6 +44,19 @@ describe("Backoffice proxy access", () => {
 
   afterEach(() => vi.unstubAllEnvs());
 
+  it("allows only a correctly authenticated ledger cron POST without a session", () => {
+    vi.stubEnv("CRON_SECRET", "cron-test");
+    const run = proxy as unknown as (request: NextAuthRequest) => Response;
+    const call = (method: string, secret: string) => run(Object.assign(new NextRequest(
+      "https://backoffice.example.test/api/ledger/outbox/process",
+      { method, headers: { "x-cron-secret": secret } },
+    ), { auth: null }) satisfies NextAuthRequest);
+
+    expectAllowed(call("POST", "cron-test"));
+    expectRedirect(call("POST", "incorrect"), "/login");
+    expectRedirect(call("GET", "cron-test"), "/login");
+  });
+
   it("redirects a page to MFA setup when MFA is disabled", async () => {
     expectRedirect(await access("/dashboard"), "/setup-mfa");
   });

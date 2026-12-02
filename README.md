@@ -237,3 +237,11 @@ The following players were researched as reference points during the naming and 
 ---
 
 *BRS completed: April 2026 — Development start: 7 April 2026*
+
+### Fineract ledger
+
+Tenants use local balances by default (`tenants.ledger_provider = 'none'`). Set the provider to `fineract` and configure the tenant's `fineract_tenant_identifier` to use Fineract wallets and holds. Reconcile existing balances and provision wallets before switching an existing tenant. Rail uses the customer's oldest active account in the send currency.
+
+Schedule `POST /api/ledger/outbox/process` on Backoffice with the `X-Cron-Secret` header set to `CRON_SECRET`. A signed-in user with `accounting.manage` can also run it. Each call processes up to 50 eligible operations across tenants and returns counts for processed, succeeded, retried and failed operations. Review failed outbox operations and reconcile ambiguous ledger outcomes before retrying payments.
+
+Configure `FINERACT_BASE_URL`, `FINERACT_USERNAME`, `FINERACT_PASSWORD`, `FINERACT_OFFICE_ID`, `FINERACT_LEGAL_FORM_ID`, `FINERACT_SAVINGS_PRODUCTS` (JSON mapping currency codes to savings product IDs), and `FINERACT_PAYMENT_TYPE_DEPOSIT`, `FINERACT_PAYMENT_TYPE_WITHDRAWAL` and `FINERACT_PAYMENT_TYPE_FEE`. Set `FINERACT_TIMEOUT_MS` to override the request timeout.

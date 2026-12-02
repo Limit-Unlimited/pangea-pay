@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { db, ledgerOutbox, type Database } from "@pangea/db";
-import { and, asc, eq, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, lte, ne, notExists, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/mysql-core";
+import { refreshLedgerBalance } from "./balance-cache";
+import { getLedgerForTenant } from "./provider";
 import { FineractError } from "./fineract/client";
 import type { Ledger, LedgerInput } from "./types";
 
@@ -55,17 +58,36 @@ function retryable(error: unknown): boolean {
   ].includes(code);
 }
 
+async function refreshAffectedAccounts(ledger: Ledger, row: OutboxRow): Promise<void> {
+  const ids = row.operation === "transfer"
+    ? [(row.payload as LedgerInput<"transfer">).fromAccountId, (row.payload as LedgerInput<"transfer">).toAccountId]
+    : [(row.payload as LedgerInput<"balance">).accountId];
+  for (const accountId of new Set(ids)) {
+    await refreshLedgerBalance(ledger, { tenantId: row.tenantId, accountId });
+  }
+}
+
 export async function processOutbox({ ledger, limit = 50, now = new Date() }: {
-  ledger: Ledger;
+  ledger?: Ledger;
   limit?: number;
   now?: Date;
-}): Promise<void> {
+} = {}) {
+  const counts = { processed: 0, succeeded: 0, failed: 0, retried: 0 };
   if (!Number.isSafeInteger(limit) || limit < 0) throw new Error("Invalid ledger outbox limit");
-  if (limit === 0) return;
+  if (limit === 0) return counts;
   const staleBefore = new Date(now.getTime() - leaseMs);
   const pendingDue = and(eq(ledgerOutbox.status, "pending"), lte(ledgerOutbox.nextAttemptAt, now));
   const stale = and(eq(ledgerOutbox.status, "processing"), lte(ledgerOutbox.updatedAt, staleBefore));
-  const rows = await db.select().from(ledgerOutbox).where(or(pendingDue, stale))
+  // A held transfer waits for its release, even across concurrent workers and retries.
+  const release = alias(ledgerOutbox, "preceding_release");
+  const releaseKey = sql`CONCAT(LEFT(${ledgerOutbox.idempotencyKey}, CHAR_LENGTH(${ledgerOutbox.idempotencyKey}) - 9), ':release')`;
+  const waiting = db.select({ id: release.id }).from(release).where(and(
+    eq(release.idempotencyKey, releaseKey), eq(release.tenantId, ledgerOutbox.tenantId),
+    inArray(release.status, ["pending", "processing"]),
+  ));
+  const rows = await db.select().from(ledgerOutbox).where(and(
+    or(pendingDue, stale), or(ne(ledgerOutbox.operation, "transfer"), notExists(waiting)),
+  ))
     .orderBy(asc(ledgerOutbox.nextAttemptAt), asc(ledgerOutbox.id)).limit(limit);
   const started = Date.now();
 
@@ -75,20 +97,36 @@ export async function processOutbox({ ledger, limit = 50, now = new Date() }: {
     const claimable = and(eq(ledgerOutbox.id, row.id), eq(ledgerOutbox.attempts, row.attempts),
       reclaiming ? stale : pendingDue);
     if (row.attempts >= maxAttempts) {
-      await db.update(ledgerOutbox).set({ status: "failed", lastError: "Final ledger outbox attempt expired" })
+      const [expired] = await db.update(ledgerOutbox).set({ status: "failed", lastError: "Final ledger outbox attempt expired" })
         .where(claimable);
+      if (expired.affectedRows === 1) {
+        counts.processed++;
+        counts.failed++;
+      }
       continue;
     }
     const attempts = row.attempts + 1;
     const [claim] = await db.update(ledgerOutbox).set({ status: "processing", attempts, updatedAt: claimTime })
       .where(claimable);
     if (claim.affectedRows !== 1) continue;
+    counts.processed++;
 
     // The attempt number fences off a worker whose lease expired while it was dispatching.
     const owned = and(eq(ledgerOutbox.id, row.id), eq(ledgerOutbox.status, "processing"), eq(ledgerOutbox.attempts, attempts));
     let result: Awaited<ReturnType<typeof dispatch>>;
+    let tenantLedger: Ledger;
     try {
-      result = await dispatch(ledger, row);
+      if (row.operation === "transfer") {
+        const { transactionId } = row.payload as LedgerInput<"transfer">;
+        const predecessor = await db.query.ledgerOutbox.findFirst({ where: and(
+          eq(ledgerOutbox.tenantId, row.tenantId), eq(ledgerOutbox.idempotencyKey, `${transactionId}:release`),
+        ) });
+        if (predecessor && predecessor.status !== "done") throw new Error("Transfer hold release failed");
+      }
+      const resolvedLedger = ledger ?? await getLedgerForTenant(row.tenantId);
+      if (!resolvedLedger) throw new Error("Tenant ledger is disabled");
+      tenantLedger = resolvedLedger;
+      result = await dispatch(tenantLedger, row);
     } catch (error) {
       const retry = retryable(error) && attempts < maxAttempts;
       const nextAttemptAt = new Date(now.getTime() + (Date.now() - started)
@@ -96,15 +134,21 @@ export async function processOutbox({ ledger, limit = 50, now = new Date() }: {
       // Persist a controlled message for Fineract and database errors. Their bodies may contain customer data.
       const lastError = error instanceof FineractError
         ? error.message : retryable(error) ? "Temporary ledger database failure" : "Ledger operation failed";
-      await db.update(ledgerOutbox).set({
+      const [finished] = await db.update(ledgerOutbox).set({
         status: retry ? "pending" : "failed",
         ...(retry ? { nextAttemptAt } : {}),
         lastError,
       }).where(owned);
+      if (finished.affectedRows === 1) counts[retry ? "retried" : "failed"]++;
       continue;
     }
-    await db.update(ledgerOutbox).set({
+    const [finished] = await db.update(ledgerOutbox).set({
       status: "done", result: result === undefined ? null : JSON.stringify(result), lastError: null,
     }).where(owned);
+    if (finished.affectedRows === 1) {
+      counts.succeeded++;
+      await refreshAffectedAccounts(tenantLedger, row);
+    }
   }
+  return counts;
 }

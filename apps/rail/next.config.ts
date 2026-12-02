@@ -22,7 +22,7 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
-  transpilePackages: ["@pangea/db", "@pangea/config", "@pangea/sanctions"],
+  transpilePackages: ["@pangea/db", "@pangea/ledger", "@pangea/config", "@pangea/sanctions"],
   serverExternalPackages: ["bcryptjs", "mysql2"],
   async headers() {
     return [
