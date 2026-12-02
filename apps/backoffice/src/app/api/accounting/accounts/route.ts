@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, chartOfAccounts } from "@pangea/db";
 import { eq, and } from "drizzle-orm";
 import { ok, unauthorized, err } from "@/lib/api/response";
@@ -9,6 +10,8 @@ import { writeAuditLog } from "@/lib/audit/audit.service";
 export async function GET(_req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "accounting.read");
+  if (denied) return denied;
 
   const tenantId = (session.user as { tenantId?: string }).tenantId ?? "";
 
@@ -24,6 +27,8 @@ export async function GET(_req: NextRequest) {
 export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "accounting.manage");
+  if (denied) return denied;
 
   const tenantId = (session.user as { tenantId?: string }).tenantId ?? "";
   const body = await req.json() as {

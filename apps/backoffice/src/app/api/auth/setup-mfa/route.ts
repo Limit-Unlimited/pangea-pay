@@ -1,6 +1,6 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { z } from "zod";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { auth } from "@/auth";
 import { db, users } from "@pangea/db";
 import { generateTotpSecret, generateTotpQrCode, verifyTotp } from "@/lib/auth/totp";
@@ -16,9 +16,10 @@ export async function GET(_req: NextRequest) {
   const qrCode = await generateTotpQrCode(session.user.email, secret);
 
   // Store the pending secret temporarily — user must confirm before we activate it
-  await db.update(users)
+  const [result] = await db.update(users)
     .set({ mfaSecret: secret, updatedAt: new Date() })
-    .where(eq(users.id, session.user.id));
+    .where(and(eq(users.id, session.user.id), eq(users.mfaEnabled, false)));
+  if (result.affectedRows !== 1) return err("Two-factor authentication is already enabled.", 409);
 
   return ok({ secret, qrCode });
 }
@@ -34,17 +35,23 @@ export async function POST(req: NextRequest) {
   const parsed = confirmSchema.safeParse(body);
   if (!parsed.success) return err("Invalid token");
 
-  const [user] = await db.select({ id: users.id, mfaSecret: users.mfaSecret, tenantId: users.tenantId, email: users.email })
+  const [user] = await db.select({ id: users.id, mfaSecret: users.mfaSecret, mfaEnabled: users.mfaEnabled, tenantId: users.tenantId, email: users.email })
     .from(users)
     .where(eq(users.id, session.user.id))
     .limit(1);
 
+  if (user?.mfaEnabled) return err("Two-factor authentication is already enabled.", 409);
   if (!user?.mfaSecret) return err("No MFA secret found. Please start the setup again.");
 
   const valid = verifyTotp(parsed.data.token, user.mfaSecret);
   if (!valid) return err("The code is incorrect or has expired. Please try again.", 400);
 
-  await db.update(users).set({ mfaEnabled: true, updatedAt: new Date() }).where(eq(users.id, user.id));
+  const [result] = await db.update(users).set({ mfaEnabled: true, updatedAt: new Date() }).where(and(
+    eq(users.id, user.id),
+    eq(users.mfaEnabled, false),
+    eq(users.mfaSecret, user.mfaSecret),
+  ));
+  if (result.affectedRows !== 1) return err("MFA setup has changed. Please sign in or start setup again.", 409);
 
   await writeAuditLog({
     actorId: user.id,

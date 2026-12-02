@@ -1,9 +1,10 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { eq, and, desc, sql } from "drizzle-orm";
+import { eq, and, desc } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { auth } from "@/auth";
-import { db, customers, sarRecords } from "@pangea/db";
+import { requirePermission } from "@/lib/auth/permissions";
+import { nextReference, db, customers, sarRecords } from "@pangea/db";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized } from "@/lib/api/response";
 
@@ -19,6 +20,8 @@ type Params = { params: Promise<{ id: string }> };
 export async function GET(_req: NextRequest, { params }: Params) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.read");
+  if (denied) return denied;
 
   const { id } = await params;
 
@@ -33,7 +36,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const records = await db
     .select()
     .from(sarRecords)
-    .where(eq(sarRecords.customerId, id))
+    .where(and(eq(sarRecords.customerId, id), eq(sarRecords.tenantId, session.user.tenantId)))
     .orderBy(desc(sarRecords.createdAt));
 
   return ok(records);
@@ -43,6 +46,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
 export async function POST(req: NextRequest, { params }: Params) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.manage");
+  if (denied) return denied;
 
   const { id } = await params;
 
@@ -58,14 +63,7 @@ export async function POST(req: NextRequest, { params }: Params) {
   const parsed = createSchema.safeParse(body);
   if (!parsed.success) return err(parsed.error.issues[0]?.message ?? "Invalid request");
 
-  // Generate sequential SAR ref
-  const [{ maxRef }] = await db
-    .select({ maxRef: sql<string>`MAX(sar_ref)` })
-    .from(sarRecords)
-    .where(eq(sarRecords.tenantId, session.user.tenantId));
-
-  const nextNum = maxRef ? parseInt(maxRef.replace(/\D/g, ""), 10) + 1 : 1;
-  const sarRef = `SAR-${String(nextNum).padStart(6, "0")}`;
+  const sarRef = await nextReference("SAR");
 
   const sarId = randomUUID();
   await (db.insert(sarRecords) as any).values({

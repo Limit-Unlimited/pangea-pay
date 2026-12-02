@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq, and } from "drizzle-orm";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, reconciliationUploads, reconciliationItems, transactions } from "@pangea/db";
 import { ok, err, unauthorized } from "@/lib/api/response";
 
@@ -22,6 +23,8 @@ export async function GET(
 ) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "accounting.read");
+  if (denied) return denied;
 
   const { id } = await params;
 
@@ -39,7 +42,7 @@ export async function GET(
   const items = await db
     .select()
     .from(reconciliationItems)
-    .where(eq(reconciliationItems.uploadId, id))
+    .where(and(eq(reconciliationItems.uploadId, id), eq(reconciliationItems.tenantId, session.user.tenantId)))
     .orderBy(reconciliationItems.rowNumber);
 
   // Enrich matched items with transaction reference
@@ -48,7 +51,7 @@ export async function GET(
     const [txn] = await db
       .select({ referenceNumber: transactions.referenceNumber })
       .from(transactions)
-      .where(eq(transactions.id, item.matchedTransactionId))
+      .where(and(eq(transactions.id, item.matchedTransactionId), eq(transactions.tenantId, session.user.tenantId)))
       .limit(1);
     return { ...item, matchedRef: txn?.referenceNumber ?? null };
   }));
@@ -63,6 +66,8 @@ export async function PATCH(
 ) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "accounting.manage");
+  if (denied) return denied;
 
   const { id } = await params;
 
@@ -91,6 +96,7 @@ export async function PATCH(
       .where(and(
         eq(reconciliationItems.id, itemId),
         eq(reconciliationItems.uploadId, id),
+        eq(reconciliationItems.tenantId, session.user.tenantId),
       ))
       .limit(1);
 
@@ -114,20 +120,20 @@ export async function PATCH(
       matchedTransactionId: transactionId,
       matchedAt:            new Date(),
       matchedBy:            session.user.id,
-    }).where(eq(reconciliationItems.id, itemId));
+    }).where(and(eq(reconciliationItems.id, itemId), eq(reconciliationItems.tenantId, session.user.tenantId), eq(reconciliationItems.uploadId, id)));
 
     // Update upload matched/unmatched counts
     const allItems = await db
       .select({ matchStatus: reconciliationItems.matchStatus })
       .from(reconciliationItems)
-      .where(eq(reconciliationItems.uploadId, id));
+      .where(and(eq(reconciliationItems.uploadId, id), eq(reconciliationItems.tenantId, session.user.tenantId)));
 
     const matched   = allItems.filter((i) => i.matchStatus === "matched" || i.matchStatus === "manually_matched").length;
     const unmatched = allItems.filter((i) => i.matchStatus === "unmatched").length;
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await (db.update(reconciliationUploads) as any).set({ matchedRows: matched, unmatchedRows: unmatched })
-      .where(eq(reconciliationUploads.id, id));
+      .where(and(eq(reconciliationUploads.id, id), eq(reconciliationUploads.tenantId, session.user.tenantId)));
 
     return ok({ message: "Item matched" });
   }
@@ -143,6 +149,7 @@ export async function PATCH(
       .where(and(
         eq(reconciliationItems.id, itemId),
         eq(reconciliationItems.uploadId, id),
+        eq(reconciliationItems.tenantId, session.user.tenantId),
       ))
       .limit(1);
 
@@ -151,7 +158,7 @@ export async function PATCH(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await (db.update(reconciliationItems) as any).set({
       matchStatus: exclude ? "excluded" : "unmatched",
-    }).where(eq(reconciliationItems.id, itemId));
+    }).where(and(eq(reconciliationItems.id, itemId), eq(reconciliationItems.tenantId, session.user.tenantId), eq(reconciliationItems.uploadId, id)));
 
     return ok({ message: exclude ? "Item excluded" : "Item reinstated" });
   }

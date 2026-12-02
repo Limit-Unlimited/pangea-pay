@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db, customers, beneficiaries } from "@pangea/db";
 import { eq, and, desc } from "drizzle-orm";
-import { requireAuth } from "@/lib/auth";
-import { checkIdempotency, saveIdempotency } from "@/lib/idempotency";
+import { requireAuth, type RailContext } from "@/lib/auth";
+import { withIdempotency } from "@/lib/idempotency";
 import { randomUUID } from "crypto";
 import { screenAutomatically } from "@pangea/sanctions";
 
@@ -96,10 +96,11 @@ export async function POST(req: NextRequest) {
   const ctx = await requireAuth(req, "beneficiaries:write");
   if (ctx instanceof NextResponse) return ctx;
 
-  const idempotent = await checkIdempotency(req, ctx.consumerId, ctx.tenantId, "POST /api/v1/beneficiaries");
-  if (idempotent) return idempotent;
-
   const body = await req.json().catch(() => null);
+  return withIdempotency(req, ctx, "POST /api/v1/beneficiaries", body, () => createBeneficiary(ctx, body));
+}
+
+async function createBeneficiary(ctx: RailContext, body: unknown) {
   const parsed = createSchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message ?? "Invalid request" }, { status: 400 });
@@ -157,7 +158,6 @@ export async function POST(req: NextRequest) {
   await screenAutomatically({ beneficiaryId: id }, ctx.tenantId, "beneficiary_created");
 
   const responseBody = JSON.stringify({ data: { id } });
-  await saveIdempotency(ctx.consumerId, ctx.tenantId, "POST /api/v1/beneficiaries", req.headers.get("idempotency-key") ?? id, 201, responseBody);
 
   return new NextResponse(responseBody, {
     status: 201,

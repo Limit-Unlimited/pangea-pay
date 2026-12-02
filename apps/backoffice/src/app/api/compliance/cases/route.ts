@@ -1,14 +1,17 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
-import { db, complianceCases, customers } from "@pangea/db";
+import { requirePermission } from "@/lib/auth/permissions";
+import { nextReference, db, complianceCases, customers, users } from "@pangea/db";
 import { eq, and, desc, like, or, count } from "drizzle-orm";
-import { ok, unauthorized, err } from "@/lib/api/response";
+import { ok, unauthorized, err, notFound } from "@/lib/api/response";
 import { randomUUID } from "crypto";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.read");
+  if (denied) return denied;
 
   const { searchParams } = new URL(req.url);
   const status   = searchParams.get("status") ?? "";
@@ -47,7 +50,7 @@ export async function GET(req: NextRequest) {
         customerRef:  customers.customerRef,
       })
       .from(complianceCases)
-      .leftJoin(customers, eq(customers.id, complianceCases.customerId))
+      .leftJoin(customers, and(eq(customers.id, complianceCases.customerId), eq(customers.tenantId, tenantId)))
       .where(where)
       .orderBy(desc(complianceCases.openedAt))
       .limit(limit)
@@ -64,6 +67,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.manage");
+  if (denied) return denied;
 
   const tenantId = (session.user as { tenantId?: string }).tenantId ?? "";
   const body = await req.json() as {
@@ -79,12 +84,19 @@ export async function POST(req: NextRequest) {
     return err("customerId and title are required");
   }
 
-  const [{ total }] = await db
-    .select({ total: count() })
-    .from(complianceCases)
-    .where(eq(complianceCases.tenantId, tenantId));
+  const [customer] = await db.select({ id: customers.id }).from(customers)
+    .where(and(eq(customers.id, body.customerId), eq(customers.tenantId, tenantId)))
+    .limit(1);
+  if (!customer) return notFound("Customer");
 
-  const caseRef = `CASE-${String(total + 1).padStart(6, "0")}`;
+  if (body.assignedTo != null) {
+    const [assignee] = await db.select({ id: users.id }).from(users)
+      .where(and(eq(users.id, body.assignedTo), eq(users.tenantId, tenantId)))
+      .limit(1);
+    if (!assignee) return notFound("Assignee");
+  }
+
+  const caseRef = await nextReference("CASE");
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   await (db.insert(complianceCases) as any).values({

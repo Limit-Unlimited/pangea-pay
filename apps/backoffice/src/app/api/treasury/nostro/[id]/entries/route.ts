@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
-import { db, nostroAccounts, nostroEntries } from "@pangea/db";
+import { requirePermission } from "@/lib/auth/permissions";
+import { db, nostroAccounts, nostroEntries, transactions } from "@pangea/db";
 import { eq, and, desc } from "drizzle-orm";
 import { ok, unauthorized, notFound, err } from "@/lib/api/response";
 import { randomUUID } from "crypto";
@@ -12,6 +13,8 @@ export async function GET(
 ) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "accounting.read");
+  if (denied) return denied;
 
   const { id } = await params;
   const tenantId = (session.user as { tenantId?: string }).tenantId ?? "";
@@ -27,7 +30,7 @@ export async function GET(
   const entries = await db
     .select()
     .from(nostroEntries)
-    .where(eq(nostroEntries.nostroAccountId, id))
+    .where(and(eq(nostroEntries.nostroAccountId, id), eq(nostroEntries.tenantId, tenantId)))
     .orderBy(desc(nostroEntries.valueDate));
 
   return ok({ account, entries });
@@ -39,6 +42,8 @@ export async function POST(
 ) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "accounting.manage");
+  if (denied) return denied;
 
   const { id } = await params;
   const tenantId = (session.user as { tenantId?: string }).tenantId ?? "";
@@ -68,6 +73,13 @@ export async function POST(
   const amount = parseFloat(body.amount);
   if (isNaN(amount) || amount <= 0) return err("Amount must be a positive number");
 
+  if (body.transactionId != null) {
+    const [transaction] = await db.select({ id: transactions.id }).from(transactions)
+      .where(and(eq(transactions.id, body.transactionId), eq(transactions.tenantId, tenantId)))
+      .limit(1);
+    if (!transaction) return notFound("Transaction");
+  }
+
   // Compute new running balance
   const currentBalance = parseFloat(account.bookBalance ?? "0");
   const newBalance = body.direction === "credit"
@@ -94,7 +106,7 @@ export async function POST(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   await (db.update(nostroAccounts) as any).set({
     bookBalance: String(newBalance),
-  }).where(eq(nostroAccounts.id, id));
+  }).where(and(eq(nostroAccounts.id, id), eq(nostroAccounts.tenantId, tenantId)));
 
   await writeAuditLog({
     tenantId,

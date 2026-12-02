@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
-import { db, webUsers, customers, customerDocuments, webUserCustomerLinks } from "@pangea/db";
+import { nextReference, db, webUsers, customers, customerDocuments, webUserCustomerLinks } from "@pangea/db";
 import { screenAutomatically } from "@pangea/sanctions";
 import { auth } from "@/auth";
 import { ok, err, unauthorized } from "@/lib/api/response";
@@ -70,11 +70,6 @@ const schema = z.discriminatedUnion("type", [individualSchema, businessSchema]);
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-async function nextCustomerRef(tenantId: string): Promise<string> {
-  const existing = await db.select({ id: customers.id }).from(customers).where(eq(customers.tenantId, tenantId));
-  return `CUST-${String(existing.length + 1).padStart(6, "0")}`;
-}
 
 // Determine the target customer for this submission:
 //   - If the active customer is pending/rejected → update it (resubmission)
@@ -166,7 +161,7 @@ async function handleIndividual(
   let customerId = existingId;
 
   if (!customerId) {
-    const customerRef = await nextCustomerRef(webUser.tenantId);
+    const customerRef = await nextReference("CUST");
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await (db.insert(customers) as any).values({
       tenantId: webUser.tenantId, customerRef,
@@ -233,7 +228,7 @@ async function handleBusiness(
   let customerId = existingId;
 
   if (!customerId) {
-    const customerRef = await nextCustomerRef(webUser.tenantId);
+    const customerRef = await nextReference("CUST");
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await (db.insert(customers) as any).values({
       tenantId: webUser.tenantId, customerRef,

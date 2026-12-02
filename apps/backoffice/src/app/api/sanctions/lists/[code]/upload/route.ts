@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { ensureLists, getListDefinition, updateList, rescreenAfterListChanges, runsWithChanges } from "@pangea/sanctions";
 import { ok, err, unauthorized, forbidden, notFound } from "@/lib/api/response";
 import { writeAuditLog } from "@/lib/audit/audit.service";
@@ -25,6 +26,8 @@ type Params = { params: Promise<{ code: string }> };
 export async function POST(req: NextRequest, { params }: Params) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.manage");
+  if (denied) return denied;
   if (!canManageSanctions(session.user)) return forbidden();
 
   const { code } = await params;

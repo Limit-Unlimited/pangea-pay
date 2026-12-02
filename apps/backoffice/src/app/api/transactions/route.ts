@@ -2,12 +2,15 @@ import { NextRequest } from "next/server";
 import { db, transactions, customers } from "@pangea/db";
 import { eq, and, like, gte, lte, desc, or } from "drizzle-orm";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { ok, unauthorized } from "@/lib/api/response";
 
 // GET /api/transactions — paginated transaction list with filters
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "payments.read");
+  if (denied) return denied;
 
   const { searchParams } = req.nextUrl;
 
@@ -66,7 +69,7 @@ export async function GET(req: NextRequest) {
       customerRef:       customers.customerRef,
     })
     .from(transactions)
-    .leftJoin(customers, eq(transactions.customerId, customers.id))
+    .leftJoin(customers, and(eq(transactions.customerId, customers.id), eq(customers.tenantId, session.user.tenantId)))
     .where(whereClause)
     .orderBy(desc(transactions.createdAt))
     .limit(pageSize)

@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, currencies } from "@pangea/db";
 import { ok, err, unauthorized, notFound } from "@/lib/api/response";
 
@@ -15,6 +16,8 @@ const updateSchema = z.object({
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "config.manage");
+  if (denied) return denied;
 
   const { id } = await params;
   const [existing] = await db.select({ id: currencies.id }).from(currencies).where(eq(currencies.id, id)).limit(1);

@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq, and } from "drizzle-orm";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, customers, webUsers } from "@pangea/db";
 import { checkApprovalScreening } from "@pangea/sanctions";
 import { writeAuditLog } from "@/lib/audit/audit.service";
@@ -36,6 +37,24 @@ type Params = { params: Promise<{ id: string }> };
 export async function PATCH(req: NextRequest, { params }: Params) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, ["customers.edit", "customers.kyc"]);
+  if (denied) return denied;
+
+  const body = await req.json().catch(() => null);
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) return err(parsed.error.issues[0]?.message ?? "Invalid request");
+
+  const { status, onboardingStatus, reason } = parsed.data;
+  if (!status && !onboardingStatus) return err("Provide status or onboardingStatus");
+
+  if (status) {
+    const statusDenied = await requirePermission(session, "customers.edit");
+    if (statusDenied) return statusDenied;
+  }
+  if (onboardingStatus) {
+    const kycDenied = await requirePermission(session, "customers.kyc");
+    if (kycDenied) return kycDenied;
+  }
 
   const { id } = await params;
 
@@ -46,14 +65,6 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     .limit(1);
 
   if (!existing) return err("Customer not found", 404);
-
-  const body = await req.json().catch(() => null);
-  const parsed = schema.safeParse(body);
-  if (!parsed.success) return err(parsed.error.issues[0]?.message ?? "Invalid request");
-
-  const { status, onboardingStatus, reason } = parsed.data;
-
-  if (!status && !onboardingStatus) return err("Provide status or onboardingStatus");
 
   if (status) {
     const allowed = TRANSITIONS[existing.status] ?? [];
@@ -87,7 +98,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     update.status = "active";
   }
 
-  await db.update(customers).set(update).where(eq(customers.id, id));
+  await db.update(customers).set(update).where(and(eq(customers.id, id), eq(customers.tenantId, session.user.tenantId)));
 
   await writeAuditLog({
     actorId:    session.user.id,
@@ -107,7 +118,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     const [webUser] = await db
       .select({ email: webUsers.email })
       .from(webUsers)
-      .where(eq(webUsers.customerId, id))
+      .where(and(eq(webUsers.customerId, id), eq(webUsers.tenantId, session.user.tenantId)))
       .limit(1);
 
     const toEmail = webUser?.email ?? existing.email;

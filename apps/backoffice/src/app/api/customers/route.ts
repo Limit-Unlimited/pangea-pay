@@ -3,7 +3,8 @@ import { z } from "zod";
 import { eq, and, like, desc, count, sql, or } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { auth } from "@/auth";
-import { db, customers, tenants } from "@pangea/db";
+import { requirePermission } from "@/lib/auth/permissions";
+import { nextReference, db, customers, tenants } from "@pangea/db";
 import { screenAutomatically } from "@pangea/sanctions";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized } from "@/lib/api/response";
@@ -45,6 +46,8 @@ const createSchema = z.object({
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "customers.read");
+  if (denied) return denied;
 
   const { searchParams } = req.nextUrl;
   const page    = Math.max(1, Number(searchParams.get("page") ?? 1));
@@ -107,6 +110,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "customers.edit");
+  if (denied) return denied;
 
   const body = await req.json().catch(() => null);
   const parsed = createSchema.safeParse(body);
@@ -121,16 +126,7 @@ export async function POST(req: NextRequest) {
     return err("Legal entity name is required for business customers.");
   }
 
-  // Generate sequential customer ref
-  const [{ maxRef }] = await db
-    .select({ maxRef: sql<string>`MAX(customer_ref)` })
-    .from(customers)
-    .where(eq(customers.tenantId, session.user.tenantId));
-
-  const nextNum = maxRef
-    ? parseInt(maxRef.replace(/\D/g, ""), 10) + 1
-    : 1;
-  const customerRef = `CUST-${String(nextNum).padStart(6, "0")}`;
+  const customerRef = await nextReference("CUST");
 
   const customerId = randomUUID();
   await (db.insert(customers) as any).values({

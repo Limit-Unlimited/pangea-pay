@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq, and } from "drizzle-orm";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, customerDocuments, customers } from "@pangea/db";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized } from "@/lib/api/response";
@@ -17,8 +18,16 @@ type Params = { params: Promise<{ id: string; docId: string }> };
 export async function PATCH(req: NextRequest, { params }: Params) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "customers.kyc");
+  if (denied) return denied;
 
   const { id, docId } = await params;
+
+  const documentWhere = and(
+    eq(customerDocuments.id, docId),
+    eq(customerDocuments.customerId, id),
+    eq(customerDocuments.tenantId, session.user.tenantId),
+  );
 
   // Verify customer belongs to tenant
   const [customer] = await db
@@ -32,7 +41,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
   const [doc] = await db
     .select({ id: customerDocuments.id, status: customerDocuments.status })
     .from(customerDocuments)
-    .where(and(eq(customerDocuments.id, docId), eq(customerDocuments.customerId, id)))
+    .where(documentWhere)
     .limit(1);
 
   if (!doc) return err("Document not found", 404);
@@ -53,7 +62,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       reviewedAt:      new Date(),
       rejectionReason: parsed.data.rejectionReason ?? null,
     })
-    .where(eq(customerDocuments.id, docId));
+    .where(documentWhere);
 
   await writeAuditLog({
     actorId:    session.user.id,

@@ -1,7 +1,8 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
-import { db, prefundingRecords, nostroAccounts } from "@pangea/db";
-import { eq, count, desc } from "drizzle-orm";
+import { requirePermission } from "@/lib/auth/permissions";
+import { nextReference, db, prefundingRecords, nostroAccounts } from "@pangea/db";
+import { eq, and, desc } from "drizzle-orm";
 import { ok, unauthorized, err, notFound } from "@/lib/api/response";
 import { randomUUID } from "crypto";
 import { writeAuditLog } from "@/lib/audit/audit.service";
@@ -9,6 +10,8 @@ import { writeAuditLog } from "@/lib/audit/audit.service";
 export async function GET(_req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "accounting.read");
+  if (denied) return denied;
 
   const tenantId = (session.user as { tenantId?: string }).tenantId ?? "";
 
@@ -27,7 +30,7 @@ export async function GET(_req: NextRequest) {
       accountRef:      nostroAccounts.accountRef,
     })
     .from(prefundingRecords)
-    .leftJoin(nostroAccounts, eq(nostroAccounts.id, prefundingRecords.nostroAccountId))
+    .leftJoin(nostroAccounts, and(eq(nostroAccounts.id, prefundingRecords.nostroAccountId), eq(nostroAccounts.tenantId, tenantId)))
     .where(eq(prefundingRecords.tenantId, tenantId))
     .orderBy(desc(prefundingRecords.valueDate));
 
@@ -37,6 +40,8 @@ export async function GET(_req: NextRequest) {
 export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "accounting.manage");
+  if (denied) return denied;
 
   const tenantId = (session.user as { tenantId?: string }).tenantId ?? "";
   const body = await req.json() as {
@@ -55,17 +60,12 @@ export async function POST(req: NextRequest) {
   const [account] = await db
     .select()
     .from(nostroAccounts)
-    .where(eq(nostroAccounts.id, body.nostroAccountId))
+    .where(and(eq(nostroAccounts.id, body.nostroAccountId), eq(nostroAccounts.tenantId, tenantId)))
     .limit(1);
 
   if (!account || account.tenantId !== tenantId) return notFound("Nostro account");
 
-  const [{ total }] = await db
-    .select({ total: count() })
-    .from(prefundingRecords)
-    .where(eq(prefundingRecords.tenantId, tenantId));
-
-  const prefundRef = `PF-${String(total + 1).padStart(6, "0")}`;
+  const prefundRef = await nextReference("PF");
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   await (db.insert(prefundingRecords) as any).values({

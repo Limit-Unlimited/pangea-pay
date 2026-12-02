@@ -51,19 +51,33 @@ export default auth((req) => {
     return NextResponse.redirect(new URL("/login", nextUrl));
   }
 
-  if (session && nextUrl.pathname === "/login") {
-    return NextResponse.redirect(new URL("/dashboard", nextUrl));
-  }
+  const { pathname } = nextUrl;
+  const isAuthApi = pathname === "/api/auth" || pathname.startsWith("/api/auth/");
+  const isSessionApi = ["/api/auth/session", "/api/auth/csrf", "/api/auth/signout"].includes(pathname);
+  const isPasswordChange = pathname === "/change-password" || pathname === "/api/auth/change-password";
+  const deny = (page: string, error: string) =>
+    pathname === "/api" || pathname.startsWith("/api/")
+      ? NextResponse.json({ error }, { status: 403 })
+      : NextResponse.redirect(new URL(page, nextUrl));
 
-  if (session?.user?.mfaEnabled && !session.user.mfaVerified) {
-    if (!nextUrl.pathname.startsWith("/verify-mfa")) {
-      return NextResponse.redirect(new URL("/verify-mfa", nextUrl));
+  if (session?.user) {
+    const { mfaEnabled, mfaVerified, mustChangePassword } = session.user;
+    const mfaOptional = process.env.NODE_ENV === "development" && process.env.BACKOFFICE_MFA_OPTIONAL === "true";
+
+    if (mfaEnabled && !mfaVerified) {
+      if (pathname !== "/verify-mfa" && !isSessionApi) {
+        return deny("/verify-mfa", "Verify two-factor authentication before continuing.");
+      }
+    } else if (!mfaEnabled && !mfaOptional) {
+      if (pathname !== "/setup-mfa" && !isAuthApi && !(mustChangePassword && isPasswordChange)) {
+        return deny("/setup-mfa", "Set up two-factor authentication before continuing.");
+      }
+    } else if (mustChangePassword && !isPasswordChange && !isSessionApi) {
+      return deny("/change-password", "Change your password before continuing.");
     }
-  }
 
-  if (session?.user?.mustChangePassword) {
-    if (!nextUrl.pathname.startsWith("/change-password")) {
-      return NextResponse.redirect(new URL("/change-password", nextUrl));
+    if (pathname === "/login") {
+      return NextResponse.redirect(new URL("/dashboard", nextUrl));
     }
   }
 
@@ -71,5 +85,5 @@ export default auth((req) => {
 });
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.svg|.*\\.png).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
 };

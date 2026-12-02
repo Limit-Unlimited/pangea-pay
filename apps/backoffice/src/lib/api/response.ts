@@ -13,7 +13,7 @@ export function unauthorized() {
 }
 
 export function forbidden() {
-  return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  return NextResponse.json({ error: "You do not have permission to do this." }, { status: 403 });
 }
 
 export function notFound(resource = "Resource") {

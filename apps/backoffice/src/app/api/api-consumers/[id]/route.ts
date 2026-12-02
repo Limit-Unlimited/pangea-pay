@@ -4,6 +4,7 @@ import { eq, and } from "drizzle-orm";
 import { randomBytes } from "crypto";
 import bcrypt from "bcryptjs";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, apiConsumers } from "@pangea/db";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized } from "@/lib/api/response";
@@ -25,6 +26,8 @@ export async function GET(
 ) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "config.read");
+  if (denied) return denied;
 
   const { id } = await params;
 
@@ -63,6 +66,8 @@ export async function PATCH(
 ) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "config.manage");
+  if (denied) return denied;
 
   const { id } = await params;
 
@@ -103,7 +108,7 @@ export async function PATCH(
   if (Object.keys(updates).length === 0) return err("No changes provided");
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await (db.update(apiConsumers) as any).set(updates).where(eq(apiConsumers.id, id));
+  await (db.update(apiConsumers) as any).set(updates).where(and(eq(apiConsumers.id, id), eq(apiConsumers.tenantId, session.user.tenantId)));
 
   await writeAuditLog({
     actorId:    session.user.id,

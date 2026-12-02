@@ -200,8 +200,8 @@ export const sanctionScreeningHits = mysqlTable("sanction_screening_hits", {
 }, (t) => ({
   // Named explicitly: the generated names exceed MySQL's 64-character limit.
   tenantFk:    foreignKey({ name: "ssh_tenant_fk", columns: [t.tenantId], foreignColumns: [tenants.id] }),
-  resultFk:    foreignKey({ name: "ssh_result_fk", columns: [t.screeningResultId], foreignColumns: [customerScreeningResults.id] }).onDelete("cascade"),
-  customerFk:  foreignKey({ name: "ssh_customer_fk", columns: [t.customerId], foreignColumns: [customers.id] }).onDelete("cascade"),
+  resultFk:    foreignKey({ name: "ssh_result_fk", columns: [t.screeningResultId], foreignColumns: [customerScreeningResults.id] }).onDelete("restrict"),
+  customerFk:  foreignKey({ name: "ssh_customer_fk", columns: [t.customerId], foreignColumns: [customers.id] }).onDelete("restrict"),
   entryFk:     foreignKey({ name: "ssh_entry_fk", columns: [t.entryId], foreignColumns: [sanctionEntries.id] }),
   decidedByFk: foreignKey({ name: "ssh_decided_by_fk", columns: [t.decidedBy], foreignColumns: [users.id] }),
   resultIdx:        index("sanction_screening_hits_result_idx").on(t.screeningResultId),

@@ -33,7 +33,7 @@ export const authConfig: NextAuthConfig = {
       return true;
     },
 
-    async jwt({ token, user, trigger, session }) {
+    async jwt({ token, user }) {
       if (user) {
         token.id               = user.id;
         token.tenantId         = (user as any).tenantId;
@@ -43,10 +43,6 @@ export const authConfig: NextAuthConfig = {
         token.mfaEnabled       = (user as any).mfaEnabled;
         token.mfaVerified      = (user as any).mfaVerified;
         token.mustChangePassword = (user as any).mustChangePassword;
-      }
-      if (trigger === "update" && session) {
-        if (session.mustChangePassword !== undefined) token.mustChangePassword = session.mustChangePassword;
-        if (session.status !== undefined) token.status = session.status;
       }
       return token;
     },

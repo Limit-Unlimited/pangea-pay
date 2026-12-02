@@ -109,7 +109,7 @@ export const transactions = mysqlTable("transactions", {
 // ---------------------------------------------------------------------------
 export const transactionStatusHistory = mysqlTable("transaction_status_history", {
   id:            varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
-  transactionId: varchar("transaction_id", { length: 36 }).notNull().references(() => transactions.id, { onDelete: "cascade" }),
+  transactionId: varchar("transaction_id", { length: 36 }).notNull().references(() => transactions.id, { onDelete: "restrict" }),
   tenantId:      varchar("tenant_id", { length: 36 }).notNull(),
   fromStatus:    varchar("from_status", { length: 30 }),
   toStatus:      varchar("to_status", { length: 30 }).notNull(),

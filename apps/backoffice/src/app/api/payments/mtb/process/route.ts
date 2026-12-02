@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db, transactions, transactionStatusHistory, customers, beneficiaries } from "@pangea/db";
 import { eq, and } from "drizzle-orm";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { getPayoutAdapter } from "@/lib/payout/mock.adapter";
 import type { SubmitPaymentInput } from "@/lib/payout/mock.adapter";
 import { queueWebhookForAll } from "@/lib/webhook-enqueue";
@@ -16,7 +17,7 @@ import { queueWebhookForAll } from "@/lib/webhook-enqueue";
  * cron job (X-Cron-Secret + X-Tenant-Id headers, matching the pattern
  * already used by apps/rail/src/app/api/webhooks/process/route.ts) or
  * manually by an authenticated ops user for a single transaction (Backoffice
- * "process now" action).
+ * "process now" action). Every query is scoped to the tenant either way.
  */
 
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled", "refunded"]);
@@ -108,8 +109,8 @@ async function submitPending(tenantId: string) {
     if (txn.providerRef) continue; // already submitted, waiting on status
     if (!txn.beneficiaryId) continue;
 
-    const [customer] = await db.select().from(customers).where(eq(customers.id, txn.customerId)).limit(1);
-    const [beneficiary] = await db.select().from(beneficiaries).where(eq(beneficiaries.id, txn.beneficiaryId)).limit(1);
+    const [customer] = await db.select().from(customers).where(and(eq(customers.id, txn.customerId), eq(customers.tenantId, tenantId))).limit(1);
+    const [beneficiary] = await db.select().from(beneficiaries).where(and(eq(beneficiaries.id, txn.beneficiaryId), eq(beneficiaries.tenantId, tenantId), eq(beneficiaries.customerId, txn.customerId))).limit(1);
     if (!customer || !beneficiary) continue;
 
     const input = buildSubmitInput(txn, customer, beneficiary);
@@ -130,7 +131,7 @@ async function submitPending(tenantId: string) {
       updateFields.status = result.status; // "pending" or "processing"
     }
 
-    await db.update(transactions).set(updateFields).where(eq(transactions.id, txn.id));
+    await db.update(transactions).set(updateFields).where(and(eq(transactions.id, txn.id), eq(transactions.tenantId, tenantId)));
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await (db.insert(transactionStatusHistory) as any).values({
@@ -173,7 +174,7 @@ async function pollInFlight(tenantId: string) {
     if (result.status === "completed") updateFields.completedAt = new Date();
     if (result.status === "failed")    { updateFields.failedAt = new Date(); updateFields.failureReason = result.message; }
 
-    await db.update(transactions).set(updateFields).where(eq(transactions.id, txn.id));
+    await db.update(transactions).set(updateFields).where(and(eq(transactions.id, txn.id), eq(transactions.tenantId, tenantId)));
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await (db.insert(transactionStatusHistory) as any).values({
@@ -216,6 +217,8 @@ export async function POST(req: NextRequest) {
 
   const session = await auth();
   if (!session?.user) return NextResponse.json({ error: "Unauthorised" }, { status: 401 });
+  const denied = await requirePermission(session, "payments.approve");
+  if (denied) return denied;
 
   const result = await processTenant(session.user.tenantId);
   return NextResponse.json(result);

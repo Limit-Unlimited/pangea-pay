@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { eq, and } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 import { auth } from "@/auth";
-import { db, beneficiaries } from "@pangea/db";
+import { requirePermission } from "@/lib/auth/permissions";
+import { db, customers, beneficiaries } from "@pangea/db";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized, notFound } from "@/lib/api/response";
 
@@ -17,19 +18,23 @@ const flagSchema = z.object({
 export async function PATCH(req: NextRequest, { params }: Params) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "customers.edit");
+  if (denied) return denied;
 
   const { id, beneficiaryId } = await params;
+
+  const where = and(
+    eq(beneficiaries.id, beneficiaryId),
+    eq(beneficiaries.tenantId, session.user.tenantId),
+    eq(beneficiaries.customerId, id),
+    inArray(beneficiaries.customerId, db.select({ id: customers.id }).from(customers)
+      .where(eq(customers.tenantId, session.user.tenantId))),
+  );
 
   const [beneficiary] = await db
     .select()
     .from(beneficiaries)
-    .where(
-      and(
-        eq(beneficiaries.id, beneficiaryId),
-        eq(beneficiaries.customerId, id),
-        eq(beneficiaries.tenantId, session.user.tenantId)
-      )
-    )
+    .where(where)
     .limit(1);
 
   if (!beneficiary) return notFound("Beneficiary");
@@ -55,7 +60,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     updates.flaggedAt   = null;
   }
 
-  await db.update(beneficiaries).set(updates as any).where(eq(beneficiaries.id, beneficiaryId));
+  await db.update(beneficiaries).set(updates as any).where(where);
 
   const action =
     status === "flagged"  ? "beneficiary.flagged"   :

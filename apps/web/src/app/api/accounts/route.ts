@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { eq, and, desc, ne } from "drizzle-orm";
 import { z } from "zod";
-import { db, webUsers, accounts, customers, currencies } from "@pangea/db";
+import { nextReference, db, webUsers, accounts, customers, currencies } from "@pangea/db";
 import { auth } from "@/auth";
 import { ok, err, unauthorized } from "@/lib/api/response";
 import { resolveCustomerId } from "@/lib/auth/context";
@@ -100,10 +100,7 @@ export async function POST(req: NextRequest) {
 
   if (existing) return err(`You already have an open ${currency} account`, 409);
 
-  // Generate account number
-  const all = await db.select({ id: accounts.id }).from(accounts).where(eq(accounts.tenantId, webUser.tenantId));
-  const seq = String(all.length + 1).padStart(6, "0");
-  const accountNumber = `ACC-${seq}`;
+  const accountNumber = await nextReference("ACC");
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   await (db.insert(accounts) as any).values({

@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { eq, and } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 import { auth } from "@/auth";
-import { db, accounts, accountStatusHistory } from "@pangea/db";
+import { requirePermission } from "@/lib/auth/permissions";
+import { db, customers, accounts, accountStatusHistory } from "@pangea/db";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized, notFound } from "@/lib/api/response";
 
@@ -25,19 +26,23 @@ const statusSchema = z.object({
 export async function PATCH(req: NextRequest, { params }: Params) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "wallets.manage");
+  if (denied) return denied;
 
   const { id, accountId } = await params;
+
+  const where = and(
+    eq(accounts.id, accountId),
+    eq(accounts.tenantId, session.user.tenantId),
+    eq(accounts.customerId, id),
+    inArray(accounts.customerId, db.select({ id: customers.id }).from(customers)
+      .where(eq(customers.tenantId, session.user.tenantId))),
+  );
 
   const [account] = await db
     .select()
     .from(accounts)
-    .where(
-      and(
-        eq(accounts.id, accountId),
-        eq(accounts.customerId, id),
-        eq(accounts.tenantId, session.user.tenantId)
-      )
-    )
+    .where(where)
     .limit(1);
 
   if (!account) return notFound("Account");
@@ -59,7 +64,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     updates.closedReason = reason;
   }
 
-  await db.update(accounts).set(updates as any).where(eq(accounts.id, accountId));
+  await db.update(accounts).set(updates as any).where(where);
 
   await (db.insert(accountStatusHistory) as any).values({
     accountId,

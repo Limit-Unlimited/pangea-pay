@@ -70,12 +70,12 @@ function LoginForm() {
       return;
     }
 
-    if (result.error === "mfa_required") {
+    if (result.code === "mfa_required") {
       setRequiresMfa(true);
       return;
     }
 
-    setError(ERROR_MESSAGES[result.error] ?? ERROR_MESSAGES.default);
+    setError(ERROR_MESSAGES[result.code ?? result.error] ?? ERROR_MESSAGES.default);
   }
 
   return (

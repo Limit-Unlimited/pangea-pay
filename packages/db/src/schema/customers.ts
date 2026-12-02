@@ -80,7 +80,7 @@ export const customers = mysqlTable("customers", {
 // ---------------------------------------------------------------------------
 export const customerDocuments = mysqlTable("customer_documents", {
   id:               varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
-  customerId:       varchar("customer_id", { length: 36 }).notNull().references(() => customers.id, { onDelete: "cascade" }),
+  customerId:       varchar("customer_id", { length: 36 }).notNull().references(() => customers.id, { onDelete: "restrict" }),
   tenantId:         varchar("tenant_id", { length: 36 }).notNull().references(() => tenants.id),
 
   documentType:     mysqlEnum("document_type", [
@@ -120,7 +120,7 @@ export const customerDocuments = mysqlTable("customer_documents", {
 // ---------------------------------------------------------------------------
 export const customerRiskAssessments = mysqlTable("customer_risk_assessments", {
   id:            varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
-  customerId:    varchar("customer_id", { length: 36 }).notNull().references(() => customers.id, { onDelete: "cascade" }),
+  customerId:    varchar("customer_id", { length: 36 }).notNull().references(() => customers.id, { onDelete: "restrict" }),
   tenantId:      varchar("tenant_id", { length: 36 }).notNull().references(() => tenants.id),
 
   riskCategory:  mysqlEnum("risk_category", ["low", "medium", "high"]).notNull(),
@@ -137,7 +137,7 @@ export const customerRiskAssessments = mysqlTable("customer_risk_assessments", {
 // ---------------------------------------------------------------------------
 export const customerScreeningResults = mysqlTable("customer_screening_results", {
   id:             varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
-  customerId:     varchar("customer_id", { length: 36 }).notNull().references(() => customers.id, { onDelete: "cascade" }),
+  customerId:     varchar("customer_id", { length: 36 }).notNull().references(() => customers.id, { onDelete: "restrict" }),
   tenantId:       varchar("tenant_id", { length: 36 }).notNull().references(() => tenants.id),
   // Set when the subject screened is one of the customer's beneficiaries
   // rather than the customer. No FK: beneficiaries are defined after this
@@ -166,7 +166,7 @@ export const customerScreeningResults = mysqlTable("customer_screening_results",
 // ---------------------------------------------------------------------------
 export const customerLinkedUsers = mysqlTable("customer_linked_users", {
   id:              varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
-  customerId:      varchar("customer_id", { length: 36 }).notNull().references(() => customers.id, { onDelete: "cascade" }),
+  customerId:      varchar("customer_id", { length: 36 }).notNull().references(() => customers.id, { onDelete: "restrict" }),
   tenantId:        varchar("tenant_id", { length: 36 }).notNull().references(() => tenants.id),
 
   // Web App user fields (no FK yet — web app users table added in Sprint 4)
@@ -210,7 +210,7 @@ export const sarRecords = mysqlTable("sar_records", {
 // ---------------------------------------------------------------------------
 export const commissions = mysqlTable("commissions", {
   id:              varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
-  customerId:      varchar("customer_id", { length: 36 }).notNull().references(() => customers.id, { onDelete: "cascade" }),
+  customerId:      varchar("customer_id", { length: 36 }).notNull().references(() => customers.id, { onDelete: "restrict" }),
   tenantId:        varchar("tenant_id", { length: 36 }).notNull().references(() => tenants.id),
 
   commissionType:  mysqlEnum("commission_type", ["fixed", "percentage", "tiered"]).notNull(),

@@ -1,13 +1,14 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { eq } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { db, accounts } from "@pangea/db";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { ok, err, unauthorized, notFound } from "@/lib/api/response";
-import { writeAuditLog } from "@/lib/audit/audit.service";
+import { balanceChangeAmount, balanceUnits, createBalanceChangeRequest } from "@/lib/accounts/balance-changes";
 
 const schema = z.object({
-  amount:    z.number().positive().max(10_000_000),
+  amount:    balanceChangeAmount,
   direction: z.enum(["credit", "debit"]),
   reason:    z.string().min(1).max(500),
 });
@@ -19,13 +20,15 @@ export async function POST(
 ) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "wallets.manage");
+  if (denied) return denied;
 
   const { id } = await params;
 
   const [account] = await db
     .select()
     .from(accounts)
-    .where(eq(accounts.id, id))
+    .where(and(eq(accounts.id, id), eq(accounts.tenantId, session.user.tenantId)))
     .limit(1);
 
   if (!account) return notFound("Account");
@@ -36,39 +39,12 @@ export async function POST(
 
   const { amount, direction, reason } = parsed.data;
 
-  const current   = parseFloat(account.currentBalance ?? "0");
-  const available = parseFloat(account.availableBalance ?? "0");
-
-  if (direction === "debit" && amount > available) {
+  if (direction === "debit" && balanceUnits(amount) > balanceUnits(account.availableBalance)) {
     return err("Debit amount exceeds available balance", 422);
   }
 
-  const newCurrent   = direction === "credit" ? current + amount   : current - amount;
-  const newAvailable = direction === "credit" ? available + amount : available - amount;
-
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await (db.update(accounts) as any)
-    .set({
-      currentBalance:   newCurrent.toFixed(4),
-      availableBalance: newAvailable.toFixed(4),
-    })
-    .where(eq(accounts.id, id));
-
-  await writeAuditLog({
-    tenantId:   account.tenantId,
-    actorId:    session.user.id,
-    actorEmail: session.user.email ?? undefined,
-    action:     "account.balance_adjusted",
-    resource:   "account",
-    resourceId: id,
-    oldValue:   { currentBalance: account.currentBalance, availableBalance: account.availableBalance },
-    newValue:   { currentBalance: newCurrent.toFixed(4), availableBalance: newAvailable.toFixed(4), direction, amount },
-    reason,
+  const request = await createBalanceChangeRequest(session.user, {
+    accountId: id, kind: "adjust", direction, amount, currency: account.currency, reason,
   });
-
-  return ok({
-    success:          true,
-    currentBalance:   newCurrent.toFixed(4),
-    availableBalance: newAvailable.toFixed(4),
-  });
+  return ok(request, 201);
 }

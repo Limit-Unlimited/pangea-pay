@@ -2,7 +2,8 @@ import { NextRequest } from "next/server";
 import { eq, and, desc, sql, count } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { auth } from "@/auth";
-import { db, reconciliationUploads, reconciliationItems, transactions } from "@pangea/db";
+import { requirePermission } from "@/lib/auth/permissions";
+import { nextReference, db, reconciliationUploads, reconciliationItems, transactions } from "@pangea/db";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized } from "@/lib/api/response";
 
@@ -46,6 +47,8 @@ async function autoMatch(
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "accounting.read");
+  if (denied) return denied;
 
   const { searchParams } = req.nextUrl;
   const page  = Math.max(1, Number(searchParams.get("page") ?? 1));
@@ -70,6 +73,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "accounting.manage");
+  if (denied) return denied;
 
   const formData = await req.formData().catch(() => null);
   if (!formData) return err("Multipart form data required");
@@ -86,14 +91,7 @@ export async function POST(req: NextRequest) {
 
   if (rows.length === 0) return err("CSV file is empty or has no data rows");
 
-  // Generate uploadRef
-  const [{ maxRef }] = await db
-    .select({ maxRef: sql<string>`MAX(upload_ref)` })
-    .from(reconciliationUploads)
-    .where(eq(reconciliationUploads.tenantId, session.user.tenantId));
-
-  const nextNum   = maxRef ? parseInt(maxRef.replace(/\D/g, ""), 10) + 1 : 1;
-  const uploadRef = `REC-${String(nextNum).padStart(6, "0")}`;
+  const uploadRef = await nextReference("REC");
   const uploadId  = randomUUID();
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -154,7 +152,7 @@ export async function POST(req: NextRequest) {
     matchedRows:  matched,
     unmatchedRows: unmatched,
     processedAt:  new Date(),
-  }).where(eq(reconciliationUploads.id, uploadId));
+  }).where(and(eq(reconciliationUploads.id, uploadId), eq(reconciliationUploads.tenantId, session.user.tenantId)));
 
   await writeAuditLog({
     actorId:    session.user.id,

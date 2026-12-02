@@ -6,6 +6,7 @@ import {
   mysqlEnum,
   int,
   boolean,
+  uniqueIndex,
 } from "drizzle-orm/mysql-core";
 import { sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
@@ -50,7 +51,7 @@ export const apiConsumers = mysqlTable("api_consumers", {
 // ---------------------------------------------------------------------------
 export const apiAccessTokens = mysqlTable("api_access_tokens", {
   id:           varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
-  consumerId:   varchar("consumer_id", { length: 36 }).notNull().references(() => apiConsumers.id, { onDelete: "cascade" }),
+  consumerId:   varchar("consumer_id", { length: 36 }).notNull().references(() => apiConsumers.id, { onDelete: "restrict" }),
   tenantId:     varchar("tenant_id", { length: 36 }).notNull(),
 
   tokenHash:    varchar("token_hash", { length: 255 }).notNull().unique(),
@@ -66,19 +67,21 @@ export const apiAccessTokens = mysqlTable("api_access_tokens", {
 // ---------------------------------------------------------------------------
 export const idempotencyKeys = mysqlTable("idempotency_keys", {
   id:            varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
-  consumerId:    varchar("consumer_id", { length: 36 }).notNull().references(() => apiConsumers.id, { onDelete: "cascade" }),
+  consumerId:    varchar("consumer_id", { length: 36 }).notNull().references(() => apiConsumers.id, { onDelete: "restrict" }),
   tenantId:      varchar("tenant_id", { length: 36 }).notNull(),
 
   idempotencyKey: varchar("idempotency_key", { length: 255 }).notNull(),
   endpoint:       varchar("endpoint", { length: 255 }).notNull(),
 
-  // Cached response
-  responseStatus: int("response_status").notNull(),
-  responseBody:   text("response_body").notNull(),
+  requestHash:    varchar("request_hash", { length: 64 }),
+  responseStatus: int("response_status"),
+  responseBody:   text("response_body"),
 
   expiresAt:     timestamp("expires_at").notNull(),
   createdAt:     timestamp("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
-});
+}, (t) => [
+  uniqueIndex("idempotency_keys_consumer_endpoint_key").on(t.consumerId, t.endpoint, t.idempotencyKey),
+]);
 
 // ---------------------------------------------------------------------------
 // Webhook Events — outbound events queued for delivery
@@ -139,7 +142,7 @@ export const reconciliationUploads = mysqlTable("reconciliation_uploads", {
 // ---------------------------------------------------------------------------
 export const reconciliationItems = mysqlTable("reconciliation_items", {
   id:           varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
-  uploadId:     varchar("upload_id", { length: 36 }).notNull().references(() => reconciliationUploads.id, { onDelete: "cascade" }),
+  uploadId:     varchar("upload_id", { length: 36 }).notNull().references(() => reconciliationUploads.id, { onDelete: "restrict" }),
   tenantId:     varchar("tenant_id", { length: 36 }).notNull(),
 
   // Data from the uploaded file

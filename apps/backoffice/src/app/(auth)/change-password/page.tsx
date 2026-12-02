@@ -1,8 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
-import { useSession } from "next-auth/react";
+import { signOut } from "next-auth/react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -25,9 +24,6 @@ const schema = z.object({
 type FormData = z.infer<typeof schema>;
 
 export default function ChangePasswordPage() {
-  const router = useRouter();
-  const session = useSession();
-  const update = session?.update;
   const [showCurrent, setShowCurrent] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -53,8 +49,7 @@ export default function ChangePasswordPage() {
       return;
     }
 
-    await update?.({ mustChangePassword: false, status: "active" });
-    router.push("/dashboard");
+    await signOut({ callbackUrl: "/login" });
   }
 
   return (

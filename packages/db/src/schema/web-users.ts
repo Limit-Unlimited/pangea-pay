@@ -47,7 +47,7 @@ export const webUsers = mysqlTable("web_users", {
 // ---------------------------------------------------------------------------
 export const webUserCustomerLinks = mysqlTable("web_user_customer_links", {
   id:         varchar("id",          { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
-  userId:     varchar("user_id",     { length: 36 }).notNull().references(() => webUsers.id, { onDelete: "cascade" }),
+  userId:     varchar("user_id",     { length: 36 }).notNull().references(() => webUsers.id, { onDelete: "restrict" }),
   customerId: varchar("customer_id", { length: 36 }).notNull().references(() => customers.id),
   role:       varchar("role",        { length: 50 }).notNull().default("owner"),  // owner | admin | standard | view_only
   isPrimary:  boolean("is_primary").notNull().default(false),
@@ -84,7 +84,7 @@ export const phoneVerifications = mysqlTable("phone_verifications", {
 // ---------------------------------------------------------------------------
 export const webUserSessions = mysqlTable("web_user_sessions", {
   id:        varchar("id", { length: 36 }).$defaultFn(() => randomUUID()).primaryKey(),
-  userId:    varchar("user_id", { length: 36 }).notNull().references(() => webUsers.id, { onDelete: "cascade" }),
+  userId:    varchar("user_id", { length: 36 }).notNull().references(() => webUsers.id, { onDelete: "restrict" }),
   tenantId:  varchar("tenant_id", { length: 36 }).notNull().references(() => tenants.id),
   token:     varchar("token", { length: 512 }).notNull().unique(),
   expiresAt: timestamp("expires_at").notNull(),

@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { eq } from "drizzle-orm";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, sanctionEntries, sanctionLists } from "@pangea/db";
 import { ok, unauthorized, notFound } from "@/lib/api/response";
 
@@ -11,6 +12,8 @@ type Params = { params: Promise<{ id: string }> };
 export async function GET(_req: NextRequest, { params }: Params) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.read");
+  if (denied) return denied;
 
   const { id } = await params;
   const [row] = await db

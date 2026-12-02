@@ -1,8 +1,8 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { eq, and } from "drizzle-orm";
+import { eq, and, gt, sql } from "drizzle-orm";
 import { randomUUID } from "crypto";
-import { db, webUsers, customers, accounts, beneficiaries, transactions, transactionStatusHistory, fxQuotes } from "@pangea/db";
+import { type Database, nextReference, db, webUsers, customers, accounts, beneficiaries, transactions, transactionStatusHistory, fxQuotes } from "@pangea/db";
 import { checkPaymentScreening } from "@pangea/sanctions";
 import { auth } from "@/auth";
 import { ok, err, unauthorized } from "@/lib/api/response";
@@ -20,25 +20,15 @@ const schema = z.object({
   customerRef:   z.string().max(100).optional(),
 });
 
-// Sequence-based reference generator
-async function generateTxnRef(tenantId: string): Promise<string> {
-  const existing = await db
-    .select({ id: transactions.id })
-    .from(transactions)
-    .where(eq(transactions.tenantId, tenantId));
-  const seq = String(existing.length + 1).padStart(6, "0");
-  return `TXN-${seq}`;
-}
-
 // POST /api/payments — initiate a payment
 /** Records a payment created on hold for sanctions screening, with its first status entry. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function recordHeldPayment(values: Record<string, any>, holdReason: string): Promise<string> {
+async function recordHeldPayment(tx: Pick<Database, "insert">, values: Record<string, any>, holdReason: string): Promise<string> {
   const id = randomUUID();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await (db.insert(transactions) as any).values({ ...values, id, status: "on_hold", holdReason, heldAt: new Date() });
+  await (tx.insert(transactions) as any).values({ ...values, id, status: "on_hold", holdReason, heldAt: new Date() });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await (db.insert(transactionStatusHistory) as any).values({
+  await (tx.insert(transactionStatusHistory) as any).values({
     transactionId: id,
     tenantId:      values.tenantId,
     fromStatus:    null,
@@ -47,6 +37,15 @@ async function recordHeldPayment(values: Record<string, any>, holdReason: string
     performedBy:   null,
   });
   return id;
+}
+
+async function claimQuote(tx: Pick<Database, "update">, quoteId: string): Promise<boolean> {
+  const [result] = await tx.update(fxQuotes).set({ status: "used" }).where(and(
+    eq(fxQuotes.id, quoteId),
+    eq(fxQuotes.status, "accepted"),
+    gt(fxQuotes.expiresAt, sql`NOW()`),
+  ));
+  return result.affectedRows === 1;
 }
 
 export async function POST(req: NextRequest) {
@@ -105,6 +104,25 @@ export async function POST(req: NextRequest) {
   const available = parseFloat(fromAccount.availableBalance ?? "0");
   if (d.sendAmount > available) return err("Insufficient available balance", 422);
 
+  let quote: typeof fxQuotes.$inferSelect | undefined;
+  if (d.quoteId) {
+    const [row] = await db
+      .select()
+      .from(fxQuotes)
+      .where(and(eq(fxQuotes.id, d.quoteId), eq(fxQuotes.customerId, customerId)))
+      .limit(1);
+
+    if (!row) return err("Quote not found", 404);
+    quote = row;
+    if (
+      quote.sendAmount !== d.sendAmount.toFixed(4)
+      || quote.baseCurrency !== d.sendCurrency.toUpperCase()
+      || quote.quoteCurrency !== beneficiary.currency
+    ) {
+      return err("The quote amount and currencies must match the payment.", 422);
+    }
+  }
+
   // Sanctions screening: a payment goes ahead only when both the customer and
   // the beneficiary are clear; otherwise it is created on hold for compliance.
   // The reason is internal and never returned to the customer.
@@ -112,11 +130,12 @@ export async function POST(req: NextRequest) {
   const held = !screening.clear;
 
   // ── Internal Pangea-to-Pangea transfer ──────────────────────────────────
-  if (beneficiary.pangeaAccountId) {
+  const destinationAccountId = beneficiary.pangeaAccountId;
+  if (destinationAccountId) {
     const [toAccount] = await db
       .select()
       .from(accounts)
-      .where(eq(accounts.id, beneficiary.pangeaAccountId))
+      .where(eq(accounts.id, destinationAccountId))
       .limit(1);
 
     if (!toAccount) return err("Destination account not found", 404);
@@ -125,23 +144,72 @@ export async function POST(req: NextRequest) {
       return err("Currency mismatch with destination account", 422);
     }
 
-    const referenceNumber = await generateTxnRef(webUser.tenantId);
+    const referenceNumber = await nextReference("TXN");
     const providerRef     = `INT-${referenceNumber.replace("TXN-", "")}`;
 
-    // Held: record the transfer without moving money. Releasing it in the
-    // Backoffice settles it then.
-    if (held) {
-      const heldId = await recordHeldPayment({
+    const transactionId = await db.transaction(async (tx) => {
+      if (quote && !(await claimQuote(tx, quote.id))) return null;
+
+      // Held: record the transfer without moving money. Releasing it in the
+      // Backoffice settles it then.
+      if (held) {
+        const heldId = await recordHeldPayment(tx, {
+          tenantId:        webUser.tenantId,
+          customerId,
+          referenceNumber,
+          type:            "send",
+          fromAccountId:   d.fromAccountId,
+          beneficiaryId:   d.beneficiaryId,
+          sendAmount:      quote?.sendAmount ?? String(d.sendAmount),
+          sendCurrency:    d.sendCurrency.toUpperCase(),
+          receiveAmount:   String(d.sendAmount),
+          receiveCurrency: d.sendCurrency.toUpperCase(),
+          fxQuoteId:       quote?.id ?? null,
+          fxRate:          "1",
+          fee:             "0",
+          feeCurrency:     d.sendCurrency.toUpperCase(),
+          payoutMethod:    "internal",
+          purposeCode:     d.purposeCode ?? null,
+          customerRef:     d.customerRef ?? null,
+          providerRef,
+          providerName:    "pangea_internal",
+        }, screening.holdReason!);
+        return heldId;
+      }
+
+      // Debit sender
+      const senderCurrent   = parseFloat(fromAccount.currentBalance ?? "0");
+      const senderAvailable = parseFloat(fromAccount.availableBalance ?? "0");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await (tx.update(accounts) as any).set({
+        currentBalance:   (senderCurrent   - d.sendAmount).toFixed(4),
+        availableBalance: (senderAvailable - d.sendAmount).toFixed(4),
+      }).where(eq(accounts.id, d.fromAccountId));
+
+      // Credit recipient
+      const recipientCurrent   = parseFloat(toAccount.currentBalance ?? "0");
+      const recipientAvailable = parseFloat(toAccount.availableBalance ?? "0");
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await (tx.update(accounts) as any).set({
+        currentBalance:   (recipientCurrent   + d.sendAmount).toFixed(4),
+        availableBalance: (recipientAvailable + d.sendAmount).toFixed(4),
+      }).where(eq(accounts.id, destinationAccountId));
+
+      // Record the transaction as completed (internal — no provider latency)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await (tx.insert(transactions) as any).values({
         tenantId:        webUser.tenantId,
         customerId,
         referenceNumber,
         type:            "send",
+        status:          "completed",
         fromAccountId:   d.fromAccountId,
         beneficiaryId:   d.beneficiaryId,
-        sendAmount:      String(d.sendAmount),
+        sendAmount:      quote?.sendAmount ?? String(d.sendAmount),
         sendCurrency:    d.sendCurrency.toUpperCase(),
         receiveAmount:   String(d.sendAmount),
         receiveCurrency: d.sendCurrency.toUpperCase(),
+        fxQuoteId:       quote?.id ?? null,
         fxRate:          "1",
         fee:             "0",
         feeCurrency:     d.sendCurrency.toUpperCase(),
@@ -150,69 +218,28 @@ export async function POST(req: NextRequest) {
         customerRef:     d.customerRef ?? null,
         providerRef,
         providerName:    "pangea_internal",
-      }, screening.holdReason!);
-      return ok({ referenceNumber, transactionId: heldId, providerRef }, 201);
-    }
+      });
 
-    // Debit sender
-    const senderCurrent   = parseFloat(fromAccount.currentBalance ?? "0");
-    const senderAvailable = parseFloat(fromAccount.availableBalance ?? "0");
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await (db.update(accounts) as any).set({
-      currentBalance:   (senderCurrent   - d.sendAmount).toFixed(4),
-      availableBalance: (senderAvailable - d.sendAmount).toFixed(4),
-    }).where(eq(accounts.id, d.fromAccountId));
+      const [created] = await tx
+        .select({ id: transactions.id })
+        .from(transactions)
+        .where(eq(transactions.referenceNumber, referenceNumber))
+        .limit(1);
 
-    // Credit recipient
-    const recipientCurrent   = parseFloat(toAccount.currentBalance ?? "0");
-    const recipientAvailable = parseFloat(toAccount.availableBalance ?? "0");
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await (db.update(accounts) as any).set({
-      currentBalance:   (recipientCurrent   + d.sendAmount).toFixed(4),
-      availableBalance: (recipientAvailable + d.sendAmount).toFixed(4),
-    }).where(eq(accounts.id, beneficiary.pangeaAccountId));
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      await (tx.insert(transactionStatusHistory) as any).values({
+        transactionId: created.id,
+        tenantId:      webUser.tenantId,
+        fromStatus:    null,
+        toStatus:      "completed",
+        reason:        "Internal Pangea transfer — settled immediately",
+        performedBy:   null,
+      });
 
-    // Record the transaction as completed (internal — no provider latency)
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await (db.insert(transactions) as any).values({
-      tenantId:        webUser.tenantId,
-      customerId,
-      referenceNumber,
-      type:            "send",
-      status:          "completed",
-      fromAccountId:   d.fromAccountId,
-      beneficiaryId:   d.beneficiaryId,
-      sendAmount:      String(d.sendAmount),
-      sendCurrency:    d.sendCurrency.toUpperCase(),
-      receiveAmount:   String(d.sendAmount),
-      receiveCurrency: d.sendCurrency.toUpperCase(),
-      fxRate:          "1",
-      fee:             "0",
-      feeCurrency:     d.sendCurrency.toUpperCase(),
-      payoutMethod:    "internal",
-      purposeCode:     d.purposeCode ?? null,
-      customerRef:     d.customerRef ?? null,
-      providerRef,
-      providerName:    "pangea_internal",
+      return created.id;
     });
-
-    const [created] = await db
-      .select({ id: transactions.id })
-      .from(transactions)
-      .where(eq(transactions.referenceNumber, referenceNumber))
-      .limit(1);
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await (db.insert(transactionStatusHistory) as any).values({
-      transactionId: created.id,
-      tenantId:      webUser.tenantId,
-      fromStatus:    null,
-      toStatus:      "completed",
-      reason:        "Internal Pangea transfer — settled immediately",
-      performedBy:   null,
-    });
-
-    return ok({ referenceNumber, transactionId: created.id, providerRef }, 201);
+    if (!transactionId) return err("This quote has already been used or has expired.", 422);
+    return ok({ referenceNumber, transactionId, providerRef }, 201);
   }
   // ── End internal transfer ────────────────────────────────────────────────
 
@@ -222,77 +249,70 @@ export async function POST(req: NextRequest) {
   let fxRate: number | null = null;
   let fee = 0;
 
-  if (d.quoteId) {
-    const [quote] = await db
-      .select()
-      .from(fxQuotes)
-      .where(and(eq(fxQuotes.id, d.quoteId), eq(fxQuotes.customerId, customerId)))
-      .limit(1);
-
-    if (!quote) return err("Quote not found", 404);
-    if (quote.status !== "accepted") return err("Quote must be accepted before use", 422);
-    if (new Date() > quote.expiresAt) return err("Quote has expired", 422);
-
+  if (quote) {
     receiveAmount    = parseFloat(quote.receiveAmount);
     receiveCurrency  = quote.quoteCurrency;
     fxRate           = parseFloat(quote.rate);
     fee              = parseFloat(quote.fee);
-
-    // Mark quote as used
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    await db.update(fxQuotes).set({ status: "used" } as any).where(eq(fxQuotes.id, d.quoteId));
   } else {
     // Same-currency payment — fee only
     fee              = Math.max(d.sendAmount * 0.015, 0.50);
     receiveCurrency  = beneficiary.currency;
   }
 
-  const referenceNumber = await generateTxnRef(webUser.tenantId);
+  const referenceNumber = await nextReference("TXN");
   const providerRef     = `MOCK-${referenceNumber.replace("TXN-", "")}`;
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await (db.insert(transactions) as any).values({
-    tenantId:        webUser.tenantId,
-    customerId,
-    referenceNumber,
-    type:            "send",
-    status:          held ? "on_hold" : "pending",
-    holdReason:      screening.holdReason,
-    heldAt:          held ? new Date() : null,
-    fromAccountId:   d.fromAccountId,
-    beneficiaryId:   d.beneficiaryId,
-    sendAmount:      String(d.sendAmount),
-    sendCurrency:    d.sendCurrency.toUpperCase(),
-    receiveAmount:   receiveAmount !== null ? String(receiveAmount) : null,
-    receiveCurrency: receiveCurrency?.toUpperCase() ?? null,
-    fxRate:          fxRate !== null ? String(fxRate) : null,
-    fxQuoteId:       d.quoteId ?? null,
-    fee:             String(parseFloat(fee.toFixed(4))),
-    feeCurrency:     d.sendCurrency.toUpperCase(),
-    payoutMethod:    "bank_transfer",
-    purposeCode:     d.purposeCode ?? null,
-    customerRef:     d.customerRef ?? null,
-    providerRef,
-    providerName:    "mock",
-  });
+  const transactionId = await db.transaction(async (tx) => {
+    if (quote && !(await claimQuote(tx, quote.id))) return null;
 
-  // Fetch back to get generated id
-  const [created] = await db
-    .select({ id: transactions.id })
-    .from(transactions)
-    .where(eq(transactions.referenceNumber, referenceNumber))
-    .limit(1);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await (tx.insert(transactions) as any).values({
+      tenantId:        webUser.tenantId,
+      customerId,
+      referenceNumber,
+      type:            "send",
+      status:          held ? "on_hold" : "pending",
+      holdReason:      screening.holdReason,
+      heldAt:          held ? new Date() : null,
+      fromAccountId:   d.fromAccountId,
+      beneficiaryId:   d.beneficiaryId,
+      sendAmount:      quote?.sendAmount ?? String(d.sendAmount),
+      sendCurrency:    d.sendCurrency.toUpperCase(),
+      receiveAmount:   receiveAmount !== null ? String(receiveAmount) : null,
+      receiveCurrency: receiveCurrency?.toUpperCase() ?? null,
+      fxRate:          fxRate !== null ? String(fxRate) : null,
+      fxQuoteId:       d.quoteId ?? null,
+      fee:             String(parseFloat(fee.toFixed(4))),
+      feeCurrency:     d.sendCurrency.toUpperCase(),
+      payoutMethod:    "bank_transfer",
+      purposeCode:     d.purposeCode ?? null,
+      customerRef:     d.customerRef ?? null,
+      providerRef,
+      providerName:    "mock",
+    });
 
-  // Write initial status history
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await (db.insert(transactionStatusHistory) as any).values({
-    transactionId: created.id,
-    tenantId:      webUser.tenantId,
-    fromStatus:    null,
-    toStatus:      held ? "on_hold" : "pending",
-    reason:        held ? `Payment initiated by customer. ${screening.holdReason}` : "Payment initiated by customer",
-    performedBy:   null,
+    // Fetch back to get generated id
+    const [created] = await tx
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(eq(transactions.referenceNumber, referenceNumber))
+      .limit(1);
+
+    // Write initial status history
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await (tx.insert(transactionStatusHistory) as any).values({
+      transactionId: created.id,
+      tenantId:      webUser.tenantId,
+      fromStatus:    null,
+      toStatus:      held ? "on_hold" : "pending",
+      reason:        held ? `Payment initiated by customer. ${screening.holdReason}` : "Payment initiated by customer",
+      performedBy:   null,
+    });
+
+    return created.id;
   });
+  if (!transactionId) return err("This quote has already been used or has expired.", 422);
 
   // Send payment submitted notification (non-blocking)
   const userEmail = webUser.email ?? customer?.email;
@@ -308,5 +328,5 @@ export async function POST(req: NextRequest) {
     ).catch(() => {});
   }
 
-  return ok({ referenceNumber, transactionId: created.id, providerRef }, 201);
+  return ok({ referenceNumber, transactionId, providerRef }, 201);
 }

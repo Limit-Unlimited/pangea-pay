@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq, and } from "drizzle-orm";
 import { auth } from "@/auth";
+import { requirePermission, requireAssignableRole } from "@/lib/auth/permissions";
 import { db, users, userRoles, roles } from "@pangea/db";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized, notFound } from "@/lib/api/response";
@@ -19,6 +20,8 @@ const updateSchema = z.object({
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "users.read");
+  if (denied) return denied;
 
   const { id } = await params;
 
@@ -48,8 +51,8 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   const assignedRoles = await db
     .select({ id: roles.id, name: roles.name, isPrivileged: roles.isPrivileged })
     .from(userRoles)
-    .innerJoin(roles, eq(userRoles.roleId, roles.id))
-    .where(eq(userRoles.userId, id));
+    .innerJoin(roles, and(eq(userRoles.roleId, roles.id), eq(roles.tenantId, session.user.tenantId)))
+    .where(and(eq(userRoles.userId, id), eq(userRoles.tenantId, session.user.tenantId)));
 
   return ok({ ...user, roles: assignedRoles });
 }
@@ -58,22 +61,28 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
   if (!session?.user) return unauthorized();
-
-  const { id } = await params;
-
-  const [existing] = await db
-    .select()
-    .from(users)
-    .where(and(eq(users.id, id), eq(users.tenantId, session.user.tenantId)))
-    .limit(1);
-
-  if (!existing) return notFound("User");
+  const denied = await requirePermission(session, ["users.edit", "users.suspend", "users.deactivate", "roles.assign"]);
+  if (denied) return denied;
 
   const body = await req.json().catch(() => null);
   const parsed = updateSchema.safeParse(body);
   if (!parsed.success) return err(parsed.error.issues[0]?.message ?? "Invalid request");
 
   const { roleId, ...fields } = parsed.data;
+  const profileEdit = Object.keys(fields).some((field) => field !== "status");
+  const required = new Set<string>();
+  if (profileEdit || (!fields.status && !roleId)) required.add("users.edit");
+  if (fields.status) {
+    required.add(fields.status === "deactivated" ? "users.deactivate" : "users.suspend");
+  }
+  if (roleId) required.add("roles.assign");
+  for (const permission of required) {
+    const actionDenied = await requirePermission(session, permission);
+    if (actionDenied) return actionDenied;
+  }
+
+  const { id } = await params;
+
   const updateFields: Record<string, unknown> = {};
 
   if (fields.firstName  !== undefined) updateFields.firstName  = fields.firstName;
@@ -82,33 +91,47 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (fields.department !== undefined) updateFields.department = fields.department;
   if (fields.status     !== undefined) {
     updateFields.status = fields.status;
-    if (fields.status === "active" && existing.status === "locked") {
-      await writeAuditLog({
-        actorId: session.user.id, actorEmail: session.user.email, tenantId: session.user.tenantId,
-        action: "auth.account.unlocked", resource: "user", resourceId: id,
-        ipAddress: req.headers.get("x-forwarded-for") ?? "unknown",
-        userAgent: req.headers.get("user-agent") ?? "",
+  }
+
+  const result = await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(users)
+      .where(and(eq(users.id, id), eq(users.tenantId, session.user.tenantId)))
+      .limit(1)
+      .for("update");
+
+    if (!existing) return { denied: notFound("User") };
+
+    if (roleId) {
+      const roleDenied = await requireAssignableRole(session, roleId, tx);
+      if (roleDenied) return { denied: roleDenied };
+    }
+
+    if (Object.keys(updateFields).length > 0) {
+      await tx.update(users).set({ ...updateFields, updatedAt: new Date() } as any).where(and(eq(users.id, id), eq(users.tenantId, session.user.tenantId)));
+    }
+
+    if (roleId) {
+      await tx.delete(userRoles).where(and(eq(userRoles.userId, id), eq(userRoles.tenantId, session.user.tenantId)));
+      await tx.insert(userRoles).values({
+        userId:     id,
+        roleId,
+        tenantId:   session.user.tenantId,
+        assignedBy: session.user.id,
       });
     }
-  }
+    return { existing };
+  });
+  if (result.denied) return result.denied;
 
-  if (Object.keys(updateFields).length > 0) {
-    await db.update(users).set({ ...updateFields, updatedAt: new Date() } as any).where(eq(users.id, id));
-  }
-
-  // Update role assignment if provided
-  if (roleId) {
-    const [role] = await db.select({ id: roles.id }).from(roles)
-      .where(and(eq(roles.id, roleId), eq(roles.tenantId, session.user.tenantId)))
-      .limit(1);
-    if (!role) return err("Role not found", 404);
-
-    await db.delete(userRoles).where(eq(userRoles.userId, id));
-    await db.insert(userRoles).values({
-      userId:     id,
-      roleId:     role.id,
-      tenantId:   session.user.tenantId,
-      assignedBy: session.user.id,
+  const { existing } = result;
+  if (fields.status === "active" && existing.status === "locked") {
+    await writeAuditLog({
+      actorId: session.user.id, actorEmail: session.user.email, tenantId: session.user.tenantId,
+      action: "auth.account.unlocked", resource: "user", resourceId: id,
+      ipAddress: req.headers.get("x-forwarded-for") ?? "unknown",
+      userAgent: req.headers.get("user-agent") ?? "",
     });
   }
 

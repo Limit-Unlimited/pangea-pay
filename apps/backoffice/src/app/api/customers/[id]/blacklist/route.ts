@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq, and } from "drizzle-orm";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, customers } from "@pangea/db";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized } from "@/lib/api/response";
@@ -17,6 +18,8 @@ type Params = { params: Promise<{ id: string }> };
 export async function PATCH(req: NextRequest, { params }: Params) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "customers.edit");
+  if (denied) return denied;
 
   const { id } = await params;
 
@@ -44,7 +47,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       blacklistedAt:   parsed.data.blacklisted ? new Date() : null,
       blacklistedBy:   parsed.data.blacklisted ? session.user.id : null,
     })
-    .where(eq(customers.id, id));
+    .where(and(eq(customers.id, id), eq(customers.tenantId, session.user.tenantId)));
 
   await writeAuditLog({
     actorId:    session.user.id,

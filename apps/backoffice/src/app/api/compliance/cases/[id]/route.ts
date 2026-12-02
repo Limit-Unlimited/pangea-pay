@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, complianceCases, complianceCaseNotes, complianceAlerts, customers, users } from "@pangea/db";
 import { eq, and, asc } from "drizzle-orm";
 import { ok, unauthorized, notFound, err } from "@/lib/api/response";
@@ -18,6 +19,8 @@ export async function GET(
 ) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.read");
+  if (denied) return denied;
 
   const { id } = await params;
   const tenantId = (session.user as { tenantId?: string }).tenantId ?? "";
@@ -34,7 +37,7 @@ export async function GET(
     db
       .select({ id: customers.id, firstName: customers.firstName, lastName: customers.lastName, customerRef: customers.customerRef })
       .from(customers)
-      .where(eq(customers.id, caseRow.customerId))
+      .where(and(eq(customers.id, caseRow.customerId), eq(customers.tenantId, tenantId)))
       .limit(1),
     db
       .select({
@@ -46,8 +49,8 @@ export async function GET(
         authorEmail: users.email,
       })
       .from(complianceCaseNotes)
-      .leftJoin(users, eq(users.id, complianceCaseNotes.authorId))
-      .where(eq(complianceCaseNotes.caseId, id))
+      .leftJoin(users, and(eq(users.id, complianceCaseNotes.authorId), eq(users.tenantId, tenantId)))
+      .where(and(eq(complianceCaseNotes.caseId, id), eq(complianceCaseNotes.tenantId, tenantId)))
       .orderBy(asc(complianceCaseNotes.createdAt)),
     db
       .select({
@@ -60,12 +63,12 @@ export async function GET(
         createdAt: complianceAlerts.createdAt,
       })
       .from(complianceAlerts)
-      .where(eq(complianceAlerts.caseId, id)),
+      .where(and(eq(complianceAlerts.caseId, id), eq(complianceAlerts.tenantId, tenantId))),
     caseRow.assignedTo
       ? db
           .select({ id: users.id, firstName: users.firstName, email: users.email })
           .from(users)
-          .where(eq(users.id, caseRow.assignedTo))
+          .where(and(eq(users.id, caseRow.assignedTo), eq(users.tenantId, tenantId)))
           .limit(1)
       : Promise.resolve([]),
   ]);
@@ -85,6 +88,8 @@ export async function PATCH(
 ) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.manage");
+  if (denied) return denied;
 
   const { id } = await params;
   const tenantId = (session.user as { tenantId?: string }).tenantId ?? "";
@@ -105,6 +110,13 @@ export async function PATCH(
     sarReference?: string;
     dueDate?: string;
   };
+
+  if (body.assignedTo != null) {
+    const [assignee] = await db.select({ id: users.id }).from(users)
+      .where(and(eq(users.id, body.assignedTo), eq(users.tenantId, tenantId)))
+      .limit(1);
+    if (!assignee) return notFound("Assignee");
+  }
 
   const now = new Date();
   const updates: Record<string, unknown> = {};

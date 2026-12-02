@@ -1,9 +1,10 @@
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { eq, and, count, desc } from "drizzle-orm";
+import { eq, and, desc } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { auth } from "@/auth";
-import { db, roles, rolePermissions, permissions } from "@pangea/db";
+import { requirePermission, requireGrantablePermissions } from "@/lib/auth/permissions";
+import { db, roles, rolePermissions } from "@pangea/db";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized } from "@/lib/api/response";
 
@@ -18,6 +19,8 @@ const createSchema = z.object({
 export async function GET(_req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "roles.read");
+  if (denied) return denied;
 
   const rows = await db
     .select({
@@ -40,6 +43,8 @@ export async function GET(_req: NextRequest) {
 export async function POST(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "roles.manage");
+  if (denied) return denied;
 
   const body = await req.json().catch(() => null);
   const parsed = createSchema.safeParse(body);
@@ -47,27 +52,32 @@ export async function POST(req: NextRequest) {
 
   const { name, description, isPrivileged, permissionIds } = parsed.data;
 
+  const grantDenied = await requireGrantablePermissions(session, permissionIds);
+  if (grantDenied) return grantDenied;
+
   const [existing] = await db.select({ id: roles.id }).from(roles)
     .where(and(eq(roles.name, name), eq(roles.tenantId, session.user.tenantId)))
     .limit(1);
   if (existing) return err("A role with this name already exists.", 409);
 
   const roleId = randomUUID();
-  await db.insert(roles).values({
-    id:          roleId,
-    tenantId:    session.user.tenantId,
-    name,
-    description: description ?? null,
-    isPrivileged,
-    isSystem:    false,
-    status:      "active",
-  });
+  await db.transaction(async (tx) => {
+    await tx.insert(roles).values({
+      id:          roleId,
+      tenantId:    session.user.tenantId,
+      name,
+      description: description ?? null,
+      isPrivileged,
+      isSystem:    false,
+      status:      "active",
+    });
 
-  if (permissionIds.length > 0) {
-    await db.insert(rolePermissions).values(
-      permissionIds.map((permissionId) => ({ roleId, permissionId }))
-    );
-  }
+    if (permissionIds.length > 0) {
+      await tx.insert(rolePermissions).values(
+        permissionIds.map((permissionId) => ({ roleId, permissionId }))
+      );
+    }
+  });
 
   await writeAuditLog({
     actorId: session.user.id, actorEmail: session.user.email, tenantId: session.user.tenantId,

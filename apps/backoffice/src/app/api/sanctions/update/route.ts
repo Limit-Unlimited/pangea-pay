@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, sanctionLists } from "@pangea/db";
 import {
   ensureLists, listHealth, updateAllLists, updateList,
@@ -67,6 +68,8 @@ export async function POST(req: NextRequest) {
 
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.manage");
+  if (denied) return denied;
   if (!canManageSanctions(session.user)) return forbidden();
 
   const body = await req.json().catch(() => null);

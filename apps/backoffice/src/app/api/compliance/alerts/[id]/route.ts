@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { auth } from "@/auth";
-import { db, complianceAlerts, customers, transactions } from "@pangea/db";
+import { requirePermission } from "@/lib/auth/permissions";
+import { db, complianceAlerts, complianceCases, customers, transactions } from "@pangea/db";
 import { eq, and } from "drizzle-orm";
 import { ok, unauthorized, notFound, err } from "@/lib/api/response";
 import { writeAuditLog } from "@/lib/audit/audit.service";
@@ -19,6 +20,8 @@ export async function GET(
 ) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.read");
+  if (denied) return denied;
 
   const { id } = await params;
   const tenantId = (session.user as { tenantId?: string }).tenantId ?? "";
@@ -35,7 +38,7 @@ export async function GET(
   const [customer] = await db
     .select({ id: customers.id, firstName: customers.firstName, lastName: customers.lastName, customerRef: customers.customerRef })
     .from(customers)
-    .where(eq(customers.id, alert.customerId))
+    .where(and(eq(customers.id, alert.customerId), eq(customers.tenantId, tenantId)))
     .limit(1);
 
   let transaction = null;
@@ -43,7 +46,7 @@ export async function GET(
     const [tx] = await db
       .select({ id: transactions.id, referenceNumber: transactions.referenceNumber, type: transactions.type, status: transactions.status, sendAmount: transactions.sendAmount, sendCurrency: transactions.sendCurrency })
       .from(transactions)
-      .where(eq(transactions.id, alert.transactionId))
+      .where(and(eq(transactions.id, alert.transactionId), eq(transactions.tenantId, tenantId)))
       .limit(1);
     transaction = tx ?? null;
   }
@@ -57,6 +60,8 @@ export async function PATCH(
 ) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "compliance.manage");
+  if (denied) return denied;
 
   const { id } = await params;
   const tenantId = (session.user as { tenantId?: string }).tenantId ?? "";
@@ -74,6 +79,13 @@ export async function PATCH(
   const allowed = ALLOWED_TRANSITIONS[alert.status] ?? [];
   if (!allowed.includes(body.status)) {
     return err(`Cannot transition from '${alert.status}' to '${body.status}'`);
+  }
+
+  if (body.caseId != null) {
+    const [linkedCase] = await db.select({ id: complianceCases.id }).from(complianceCases)
+      .where(and(eq(complianceCases.id, body.caseId), eq(complianceCases.tenantId, tenantId)))
+      .limit(1);
+    if (!linkedCase) return notFound("Case");
   }
 
   const now = new Date();

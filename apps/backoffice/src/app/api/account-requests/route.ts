@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
 import { eq, and, desc, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { db, accounts, customers, webUsers } from "@pangea/db";
+import { db, accounts, customers } from "@pangea/db";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { ok, err, unauthorized } from "@/lib/api/response";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 
@@ -10,6 +11,8 @@ import { writeAuditLog } from "@/lib/audit/audit.service";
 export async function GET(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "customers.read");
+  if (denied) return denied;
 
   const { searchParams } = new URL(req.url);
   const statusFilter = searchParams.get("status") || "pending";
@@ -21,6 +24,12 @@ export async function GET(req: NextRequest) {
   const statuses = statusFilter === "all"
     ? validStatuses
     : statusFilter.split(",").filter((s) => validStatuses.includes(s));
+
+  const where = and(
+    eq(accounts.tenantId, session.user.tenantId),
+    inArray(accounts.status, statuses as ("pending" | "active" | "blocked" | "suspended" | "closed")[]),
+  );
+  const customerJoin = and(eq(accounts.customerId, customers.id), eq(customers.tenantId, session.user.tenantId));
 
   const rows = await db
     .select({
@@ -41,8 +50,8 @@ export async function GET(req: NextRequest) {
       email:         customers.email,
     })
     .from(accounts)
-    .innerJoin(customers, eq(accounts.customerId, customers.id))
-    .where(inArray(accounts.status, statuses as ("pending" | "active" | "blocked" | "suspended" | "closed")[]))
+    .innerJoin(customers, customerJoin)
+    .where(where)
     .orderBy(desc(accounts.createdAt))
     .limit(limit)
     .offset(offset);
@@ -51,7 +60,8 @@ export async function GET(req: NextRequest) {
   const all = await db
     .select({ id: accounts.id })
     .from(accounts)
-    .where(inArray(accounts.status, statuses as ("pending" | "active" | "blocked" | "suspended" | "closed")[]));
+    .innerJoin(customers, customerJoin)
+    .where(where);
 
   return ok({
     data:  rows,
@@ -71,6 +81,8 @@ const patchSchema = z.object({
 export async function PATCH(req: NextRequest) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "customers.edit");
+  if (denied) return denied;
 
   const { searchParams } = new URL(req.url);
   const accountId = searchParams.get("id");
@@ -83,7 +95,7 @@ export async function PATCH(req: NextRequest) {
   const [account] = await db
     .select({ id: accounts.id, status: accounts.status, tenantId: accounts.tenantId, customerId: accounts.customerId })
     .from(accounts)
-    .where(eq(accounts.id, accountId))
+    .where(and(eq(accounts.id, accountId), eq(accounts.tenantId, session.user.tenantId)))
     .limit(1);
 
   if (!account) return err("Account not found", 404);
@@ -92,7 +104,7 @@ export async function PATCH(req: NextRequest) {
     .update(accounts)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     .set({ status: parsed.data.status } as any)
-    .where(eq(accounts.id, accountId));
+    .where(and(eq(accounts.id, accountId), eq(accounts.tenantId, session.user.tenantId)));
 
   await writeAuditLog({
     tenantId:   account.tenantId,

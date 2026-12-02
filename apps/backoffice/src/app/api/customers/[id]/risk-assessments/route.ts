@@ -3,6 +3,7 @@ import { z } from "zod";
 import { eq, and, desc } from "drizzle-orm";
 import { randomUUID } from "crypto";
 import { auth } from "@/auth";
+import { requirePermission } from "@/lib/auth/permissions";
 import { db, customers, customerRiskAssessments } from "@pangea/db";
 import { writeAuditLog } from "@/lib/audit/audit.service";
 import { ok, err, unauthorized } from "@/lib/api/response";
@@ -23,6 +24,8 @@ type Params = { params: Promise<{ id: string }> };
 export async function GET(_req: NextRequest, { params }: Params) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "customers.read");
+  if (denied) return denied;
 
   const { id } = await params;
 
@@ -37,7 +40,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
   const assessments = await db
     .select()
     .from(customerRiskAssessments)
-    .where(eq(customerRiskAssessments.customerId, id))
+    .where(and(eq(customerRiskAssessments.customerId, id), eq(customerRiskAssessments.tenantId, session.user.tenantId)))
     .orderBy(desc(customerRiskAssessments.createdAt));
 
   return ok(assessments);
@@ -47,6 +50,8 @@ export async function GET(_req: NextRequest, { params }: Params) {
 export async function POST(req: NextRequest, { params }: Params) {
   const session = await auth();
   if (!session?.user) return unauthorized();
+  const denied = await requirePermission(session, "customers.kyc");
+  if (denied) return denied;
 
   const { id } = await params;
 
@@ -89,7 +94,7 @@ export async function POST(req: NextRequest, { params }: Params) {
   await db
     .update(customers)
     .set({ riskCategory, nextReviewDue: reviewDate })
-    .where(eq(customers.id, id));
+    .where(and(eq(customers.id, id), eq(customers.tenantId, session.user.tenantId)));
 
   await writeAuditLog({
     actorId:    session.user.id,
