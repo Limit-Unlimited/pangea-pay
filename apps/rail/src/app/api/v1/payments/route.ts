@@ -2,7 +2,7 @@ import { authoriseLedgerPayment, ledgerPaymentFee, LEDGER_AUTHORISING, usesFiner
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { nextReference, db, accounts, customers, beneficiaries, fxQuotes, transactions, transactionStatusHistory } from "@pangea/db";
-import { eq, and, asc, gt, sql } from "drizzle-orm";
+import { eq, and, asc, gt, inArray, sql } from "drizzle-orm";
 import { checkPaymentScreening } from "@pangea/sanctions";
 import { requireAuth, type RailContext } from "@/lib/auth";
 import { withIdempotency } from "@/lib/idempotency";
@@ -165,7 +165,8 @@ async function createPayment(ctx: RailContext, body: unknown) {
     if (quote) {
       const [result] = await tx.update(fxQuotes).set({ status: "used" }).where(and(
         eq(fxQuotes.id, quote.id),
-        eq(fxQuotes.status, "accepted"),
+        // Rail has no separate accept step: quotes are created pending and the payment accepts them.
+        inArray(fxQuotes.status, ["pending", "accepted"]),
         gt(fxQuotes.expiresAt, sql`NOW()`),
       ));
       if (result.affectedRows !== 1) return null;
