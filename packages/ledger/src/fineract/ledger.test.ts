@@ -97,7 +97,8 @@ describe("Fineract ledger", () => {
 
   it("reserves funds and stores the hold transaction ID", async () => {
     mocks.query.ledgerHolds.findFirst.mockResolvedValueOnce(undefined);
-    request.mockResolvedValueOnce({ entityId: 9, resourceId: 99 });
+    // The response shape Fineract 1.16.1 returns for holdAmount.
+    request.mockResolvedValueOnce({ officeId: 1, clientId: 7, savingsId: 8, resourceId: 9 });
     await expect(ledger.reserve({ ...transaction, amount, reason: "Payout" })).resolves.toEqual({ holdId: "9" });
     expect(request).toHaveBeenCalledExactlyOnceWith("tenant", "POST", "/savingsaccounts/8/transactions?command=holdAmount", {
       transactionDate: date, ...dateOptions, transactionAmount: "10.1234", reasonForBlock: "Payout",
@@ -115,7 +116,7 @@ describe("Fineract ledger", () => {
   it("replays the original reserve to recover an unrecorded hold and releases it", async () => {
     mocks.query.ledgerHolds.findFirst.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined);
     vi.setSystemTime(new Date("2026-12-03T10:00:00Z"));
-    request.mockResolvedValueOnce({ entityId: 9 });
+    request.mockResolvedValueOnce({ officeId: 1, clientId: 7, savingsId: 8, resourceId: 9 });
     await ledger.release({
       ...transaction, reason: "Ledger unavailable", reconcileReserve: { amount, reason: "Payout" },
     });
@@ -189,10 +190,17 @@ describe("Fineract ledger", () => {
     [{ onHoldFunds: "0.2", summary: { accountBalance: "0.3" } }, "0.2000", "0.1000"],
     [{ summary: { accountBalance: "0.3", onHoldFunds: 0.1 } }, "0.1000", "0.2000"],
     [{ summary: { accountBalance: "0.3" } }, "0.0000", "0.3000"],
+    // Fineract's own format: six decimal places.
+    [{ savingsAmountOnHold: "0.100000", summary: { accountBalance: "0.300000" } }, "0.1000", "0.2000"],
   ])("reads balance response %j", async (response, onHold, available) => {
     request.mockResolvedValueOnce(response);
     await expect(ledger.balance(base)).resolves.toEqual({ current: "0.3000", onHold, available });
     expect(request).toHaveBeenCalledExactlyOnceWith("tenant", "GET", "/savingsaccounts/8");
+  });
+
+  it("rejects a balance with a non-zero digit beyond four decimal places", async () => {
+    request.mockResolvedValueOnce({ summary: { accountBalance: "0.300001" } });
+    await expect(ledger.balance(base)).rejects.toThrow("four fractional digits");
   });
 
   it("rejects currency mismatches before any remote write", async () => {

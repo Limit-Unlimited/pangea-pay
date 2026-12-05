@@ -1,3 +1,13 @@
+import { createHash } from "crypto";
+
+/**
+ * Fineract stores idempotency keys in a VARCHAR(50) column. Send a fixed-length digest of the
+ * caller's key (43 characters) so long keys fit and retries of the same key still match.
+ */
+export function fineractIdempotencyKey(key: string): string {
+  return createHash("sha256").update(key).digest("base64url");
+}
+
 export interface FineractClientOptions {
   baseUrl: string;
   username: string;
@@ -66,7 +76,7 @@ export class FineractClient {
       Accept: "application/json",
       "Content-Type": "application/json",
     });
-    if (idempotencyKey) headers.set("Idempotency-Key", idempotencyKey);
+    if (idempotencyKey) headers.set("Idempotency-Key", fineractIdempotencyKey(idempotencyKey));
     const encoded = body === undefined ? undefined : JSON.stringify(body);
 
     for (let attempt = 1; ; attempt++) {

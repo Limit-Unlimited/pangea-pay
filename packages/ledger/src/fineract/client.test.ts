@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FineractClient, FineractError } from "./client";
+import { FineractClient, FineractError, fineractIdempotencyKey } from "./client";
 
 const baseUrl = "https://example.invalid/fineract-provider/api/v1";
 const mockClient = (fetchImpl: typeof fetch, options: { timeoutMs?: number; maxAttempts?: number } = {}) =>
@@ -19,9 +19,16 @@ describe("Fineract client", () => {
     expect(init).toMatchObject({ method: "POST", redirect: "error", body: '{"active":true}' });
     const headers = new Headers(init?.headers);
     expect(headers.get("Fineract-Platform-TenantId")).toBe("branch");
-    expect(headers.get("Idempotency-Key")).toBe("c:create");
+    expect(headers.get("Idempotency-Key")).toBe(fineractIdempotencyKey("c:create"));
     expect(headers.get("Authorization")).toBe("Basic " + Buffer.from("service:secret").toString("base64"));
     expect(headers.get("Content-Type")).toBe("application/json");
+  });
+
+  it("sends a 43-character key that fits Fineract's 50-character column", () => {
+    const long = `${"a".repeat(36)}:settle:withdraw-principal`;
+    expect(fineractIdempotencyKey(long)).toHaveLength(43);
+    expect(fineractIdempotencyKey(long)).toBe(fineractIdempotencyKey(long));
+    expect(fineractIdempotencyKey(long)).not.toBe(fineractIdempotencyKey(`${long}x`));
   });
 
   it.each([500, 503, 425])("retries HTTP %i with the same write key", async (status) => {
@@ -34,7 +41,7 @@ describe("Fineract client", () => {
     await expect(result).resolves.toEqual({});
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(fetchImpl.mock.calls.map(([, init]) => new Headers(init?.headers).get("Idempotency-Key")))
-      .toEqual(["fixed", "fixed"]);
+      .toEqual([fineractIdempotencyKey("fixed"), fineractIdempotencyKey("fixed")]);
   });
 
   it("retries a network error and caps attempts", async () => {
