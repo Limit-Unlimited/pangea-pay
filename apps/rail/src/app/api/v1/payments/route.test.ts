@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-import { accounts, beneficiaries, customers, ledgerOutbox, transactions, transactionStatusHistory, webUsers } from "@pangea/db";
+import { accounts, beneficiaries, customers, fxQuotes, ledgerOutbox, transactions, transactionStatusHistory, webUsers } from "@pangea/db";
 import { FineractError } from "@pangea/ledger";
+import type { SQL } from "drizzle-orm";
+import { MySqlDialect } from "drizzle-orm/mysql-core";
 import { POST } from "./route";
 
 const mocks = vi.hoisted(() => ({
@@ -43,13 +45,27 @@ const fromAccountId = "6aade881-67cc-47d0-9d72-88b121bc888a";
 const beneficiaryId = "2654815e-1154-4160-98c3-1c4583af5e7d";
 const account = { id: fromAccountId, tenantId: "tenant", currency: "GBP", status: "active", availableBalance: "100" };
 const beneficiary = { id: beneficiaryId, tenantId: "tenant", status: "active", currency: "GBP" };
-const request = () => new NextRequest("http://localhost/api/payments", {
+const quote = {
+  id: "adeb8c44-3fba-4c53-8c47-88e849085517",
+  status: "pending",
+  sendAmount: "50.0000",
+  baseCurrency: "GBP",
+  quoteCurrency: "GBP",
+  receiveAmount: "49.2500",
+  rate: "1.0000",
+  fee: "0.7500",
+};
+const request = (quoteId?: string) => new NextRequest("http://localhost/api/payments", {
   method: "POST",
-  body: JSON.stringify({ fromAccountId, beneficiaryId, customerRef: "CUST-1", sendAmount: 50, sendCurrency: "GBP" }),
+  body: JSON.stringify({ fromAccountId, beneficiaryId, customerRef: "CUST-1", sendAmount: 50, sendCurrency: "GBP", quoteId }),
 });
 
+const dialect = new MySqlDialect();
+const quoteLookup = vi.fn<(condition: SQL) => { limit: typeof quoteLimit }>();
+const quoteLimit = vi.fn<() => Promise<(typeof quote)[]>>();
 const values = vi.fn();
 const set = vi.fn();
+const updateWhere = vi.fn<(condition: SQL) => Promise<{ affectedRows: number }[]>>();
 const tx = {
   select: () => ({ from: mocks.read }),
   insert: mocks.insert,
@@ -65,7 +81,10 @@ beforeEach(() => {
   mocks.reserve.mockResolvedValue({ holdId: "10" });
   mocks.transfer.mockResolvedValue(undefined);
   mocks.balance.mockResolvedValue({ current: "100", available: "49.25", onHold: "50.75" });
+  quoteLimit.mockResolvedValue([]);
+  quoteLookup.mockReturnValue({ limit: quoteLimit });
   mocks.read.mockImplementation((table: unknown) => {
+    if (table === fxQuotes) return { where: quoteLookup };
     const row = table === accounts ? account
       : table === beneficiaries ? beneficiary
       : table === transactions ? { id: "transaction" }
@@ -81,8 +100,66 @@ beforeEach(() => {
     return { onDuplicateKeyUpdate };
   });
   mocks.insert.mockReturnValue({ values });
-  set.mockReturnValue({ where: vi.fn().mockResolvedValue([{ affectedRows: 1 }]) });
+  updateWhere.mockResolvedValue([{ affectedRows: 1 }]);
+  set.mockReturnValue({ where: updateWhere });
   mocks.update.mockReturnValue({ set });
+});
+
+describe("quoted payments", () => {
+  it("claims a matching pending quote and creates the payment", async () => {
+    quoteLimit.mockResolvedValue([quote]);
+
+    const response = await POST(request(quote.id));
+
+    expect(response.status).toBe(201);
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith(fxQuotes);
+    expect(set).toHaveBeenCalledExactlyOnceWith({ status: "used" });
+    expect(updateWhere).toHaveBeenCalledTimes(1);
+    const claim = dialect.sqlToQuery(updateWhere.mock.calls[0][0]);
+    expect(claim.sql).toBe("(`fx_quotes`.`id` = ? and `fx_quotes`.`status` in (?, ?) and `fx_quotes`.`expires_at` > NOW())");
+    expect(claim.params).toEqual([quote.id, "pending", "accepted"]);
+    expect(mocks.insert).toHaveBeenCalledWith(transactions);
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ fxQuoteId: quote.id }));
+  });
+
+  it("returns 422 and skips the payment insert when the quote claim affects zero rows", async () => {
+    quoteLimit.mockResolvedValue([quote]);
+    updateWhere.mockResolvedValueOnce([{ affectedRows: 0 }]);
+
+    const response = await POST(request(quote.id));
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ error: "This quote has already been used or has expired." });
+    expect(updateWhere).toHaveBeenCalledTimes(1);
+    expect(mocks.insert).not.toHaveBeenCalledWith(transactions);
+  });
+
+  it.each([
+    { sendAmount: "51.0000" },
+    { baseCurrency: "EUR" },
+    { quoteCurrency: "EUR" },
+  ])("rejects a quote with mismatched fields %o before claiming it", async (mismatch) => {
+    quoteLimit.mockResolvedValue([{ ...quote, ...mismatch }]);
+
+    const response = await POST(request(quote.id));
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({ error: "The quote amount and currencies must match the payment." });
+    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 when the quote is missing for the customer", async () => {
+    const response = await POST(request(quote.id));
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "Quote not found" });
+    expect(quoteLookup).toHaveBeenCalledTimes(1);
+    const lookup = dialect.sqlToQuery(quoteLookup.mock.calls[0][0]);
+    expect(lookup.sql).toBe("(`fx_quotes`.`id` = ? and `fx_quotes`.`customer_id` = ?)");
+    expect(lookup.params).toEqual([quote.id, "customer"]);
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
 });
 
 describe("payment ledger routing", () => {
