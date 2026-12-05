@@ -1,4 +1,4 @@
-import { accounts, balanceChangeRequests, nostroAccounts } from "@pangea/db";
+import { accounts, balanceChangeRequests, ledgerOutbox, nostroAccounts } from "@pangea/db";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { balanceChangeAmount, balanceUnits, decideBalanceChange, formatBalance } from "./balance-changes";
 
@@ -42,6 +42,7 @@ describe("balance amounts", () => {
 
 const pendingRequest = {
   requestedBy: "requester",
+  reason: "Approved balance change",
   accountId: "account",
   kind: "adjust",
   direction: "debit",
@@ -50,17 +51,18 @@ const pendingRequest = {
 };
 
 const activeAccount = {
+  id: "account",
   status: "active",
   currency: "GBP",
   currentBalance: "20.0000",
   availableBalance: "9.9999",
 };
 
-function setupTransaction(request = pendingRequest, affectedRows = 1) {
+function setupTransaction(request = pendingRequest, affectedRows = 1, fineract = false) {
   const rows = new Map<unknown, unknown[]>([
     [balanceChangeRequests, [request]],
     [accounts, [activeAccount]],
-    [nostroAccounts, [{ status: "active", currency: "GBP", bookBalance: "9.9999" }]],
+    [nostroAccounts, [{ status: "active", currency: "GBP", bookBalance: fineract ? "50.0000" : "9.9999" }]],
   ]);
   const read = vi.fn((table: unknown) => ({
     where: () => ({
@@ -70,13 +72,22 @@ function setupTransaction(request = pendingRequest, affectedRows = 1) {
     }),
   }));
   const set = vi.fn(() => ({ where: vi.fn().mockResolvedValue([{ affectedRows }]) }));
+  const outbox = vi.fn();
+  const values = vi.fn((row: { operation?: string }) => {
+    if (row.operation) outbox.mockResolvedValue(row);
+    return { onDuplicateKeyUpdate: vi.fn().mockResolvedValue(undefined) };
+  });
   const tx = {
     select: () => ({ from: read }),
     update: vi.fn((_table: unknown) => ({ set })),
-    insert: vi.fn(),
+    insert: vi.fn((_table: unknown) => ({ values })),
+    query: {
+      tenants: { findFirst: vi.fn().mockResolvedValue({ ledgerProvider: fineract ? "fineract" : "none" }) },
+      ledgerOutbox: { findFirst: outbox },
+    },
   };
   mocks.transaction.mockImplementation(async (work: (transaction: typeof tx) => Promise<Response>) => work(tx));
-  return { tx, set, read };
+  return { tx, set, read, values };
 }
 
 function decide(status: Parameters<typeof decideBalanceChange>[2]) {
@@ -149,4 +160,26 @@ describe("decideBalanceChange", () => {
     expect(tx.update.mock.calls).toEqual([[balanceChangeRequests]]);
     expect(tx.insert).not.toHaveBeenCalled();
   });
+
+  it.each(["fund", "adjust"])("enqueues an approved %s for a Fineract tenant", async (kind) => {
+    const request = {
+      ...pendingRequest, kind,
+      ...(kind === "fund" ? { direction: "credit", nostroAccountId: "nostro", valueDate: "2026-12-01" } : {}),
+    };
+    const { tx, values } = setupTransaction(request, 1, true);
+
+    expect((await decide("approved")).status).toBe(200);
+    expect(tx.insert).toHaveBeenCalledWith(ledgerOutbox);
+    expect(tx.update).not.toHaveBeenCalledWith(accounts);
+    expect(values).toHaveBeenCalledWith({
+      tenantId: "tenant", operation: kind, idempotencyKey: `request:${kind}`,
+      payload: {
+        tenantId: "tenant", accountId: "account", operationId: "request",
+        amount: { amount: "10.0000", currency: "GBP" }, note: "Approved balance change",
+        ...(kind === "adjust" ? { direction: "debit" } : {}),
+      },
+    });
+    if (kind === "fund") expect(tx.update).toHaveBeenCalledWith(nostroAccounts);
+  });
+
 });

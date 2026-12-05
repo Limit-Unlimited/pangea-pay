@@ -12,6 +12,7 @@
   "dependencies": {
     "@pangea/config": "workspace:*",
     "@pangea/db": "workspace:*",
+    "@pangea/ledger": "workspace:*",
     "@pangea/sanctions": "workspace:*",
     "bcryptjs": "^3.0.3",
     "drizzle-orm": "^0.44.7",

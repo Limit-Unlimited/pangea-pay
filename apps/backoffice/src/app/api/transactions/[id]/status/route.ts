@@ -1,3 +1,4 @@
+import { enqueue, enqueuePaymentOutcome, LEDGER_AUTHORISING, usesFineract } from "@pangea/ledger";
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import { db, transactions, transactionStatusHistory, customers, webUsers, accounts, beneficiaries } from "@pangea/db";
@@ -39,7 +40,10 @@ const ACTION_STATUS: Record<string, string> = {
  * Moves the money for a held internal transfer. Returns an error message
  * if it cannot be settled, or null once both balances are updated.
  */
-async function settleHeldInternalTransfer(txn: typeof transactions.$inferSelect): Promise<{ message: string; status: number } | null> {
+async function settleHeldInternalTransfer(
+  txn: typeof transactions.$inferSelect,
+  ledgerDecision?: { reason: string; actorId: string; now: Date },
+): Promise<{ message: string; status: number } | null> {
   if (!txn.fromAccountId || !txn.beneficiaryId) return { message: "The transfer has no source account or beneficiary.", status: 422 };
   const [beneficiary] = await db.select({ pangeaAccountId: beneficiaries.pangeaAccountId })
     .from(beneficiaries).where(and(eq(beneficiaries.id, txn.beneficiaryId), eq(beneficiaries.tenantId, txn.tenantId), eq(beneficiaries.customerId, txn.customerId))).limit(1);
@@ -56,7 +60,12 @@ async function settleHeldInternalTransfer(txn: typeof transactions.$inferSelect)
     return await db.transaction(async (tx) => {
       // Claim the transfer first, so two releases at once cannot settle it twice.
       const [claim] = await tx.update(transactions)
-        .set({ status: "completed" })
+        .set({
+          status: "completed",
+          ...(ledgerDecision ? {
+            completedAt: ledgerDecision.now, releasedAt: ledgerDecision.now, releasedBy: ledgerDecision.actorId,
+          } : {}),
+        })
         .where(and(eq(transactions.id, txn.id), eq(transactions.tenantId, txn.tenantId), eq(transactions.status, "on_hold")));
       if (claim.affectedRows !== 1) throw new Abort("The transfer is no longer on hold.");
 
@@ -65,6 +74,24 @@ async function settleHeldInternalTransfer(txn: typeof transactions.$inferSelect)
       // Throwing rolls back the claim, leaving the transfer on hold.
       if (!from || !to) throw new Abort("Account not found", 404);
       if (from.status !== "active" || to.status !== "active") throw new Abort("One of the accounts is not active.");
+      if (ledgerDecision) {
+        if (from.currency !== txn.sendCurrency || to.currency !== from.currency) {
+          throw new Abort("Currency mismatch with destination account.");
+        }
+        if (from.id === to.id) throw new Abort("Select a different destination account.");
+        await enqueue("release", {
+          tenantId: txn.tenantId, transactionId: txn.id, accountId: from.id, reason: ledgerDecision.reason,
+        }, `${txn.id}:release`, tx);
+        await enqueue("transfer", {
+          tenantId: txn.tenantId, transactionId: txn.id, fromAccountId: from.id, toAccountId: to.id,
+          amount: { amount: txn.sendAmount, currency: from.currency },
+        }, `${txn.id}:transfer`, tx);
+        await tx.insert(transactionStatusHistory).values({
+          transactionId: txn.id, tenantId: txn.tenantId, fromStatus: "on_hold", toStatus: "completed",
+          reason: ledgerDecision.reason, performedBy: ledgerDecision.actorId,
+        });
+        return null;
+      }
       if (parseFloat(from.availableBalance ?? "0") < amount) throw new Abort("The customer's account no longer has enough available balance.");
 
       await tx.update(accounts).set({
@@ -116,6 +143,11 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     return err(`Cannot ${action} a transaction in "${txn.status}" status`, 422);
   }
 
+  const fineract = await usesFineract(session.user.tenantId);
+  if (fineract && txn.status === "on_hold" && !txn.heldAt && txn.holdReason === LEDGER_AUTHORISING) {
+    return err("Funds are still being authorised.", 409);
+  }
+
   // A payment held for sanctions screening can only be released once the
   // customer and beneficiary are both clear. Until then it can only be cancelled.
   if (action === "release" && isSanctionsHold(txn.holdReason)) {
@@ -135,14 +167,15 @@ export async function PATCH(req: NextRequest, { params }: Params) {
 
   // A held Pangea-to-Pangea transfer moved no money when it was created, so
   // releasing it settles it now.
-  const settleInternal = action === "release" && txn.payoutMethod === "internal" && txn.providerName === "pangea_internal";
+  const internal = txn.payoutMethod === "internal" && txn.providerName === "pangea_internal";
+  const settleInternal = action === "release" && internal;
+  const now = new Date();
   if (settleInternal) {
-    const settled = await settleHeldInternalTransfer(txn);
+    const settled = await settleHeldInternalTransfer(txn, fineract ? { reason, actorId: session.user.id, now } : undefined);
     if (settled) return err(settled.message, settled.status);
   }
 
   const newStatus = settleInternal ? "completed" : ACTION_STATUS[action];
-  const now = new Date();
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const updateFields: any = { status: newStatus };
@@ -165,7 +198,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     updateFields.failureReason = reason;
   }
   if (action === "cancel") {
-    if (txn.providerRef) {
+    if (txn.providerRef && !(fineract && internal)) {
       // Some providers (e.g. MTB) have no cancellation API and always
       // return { success: false } — surface that to ops rather than
       // silently marking the transaction cancelled in Pangea while it's
@@ -189,17 +222,30 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     updateFields.cancellationReason  = reason;
   }
 
-  await db.update(transactions).set(updateFields).where(and(eq(transactions.id, id), eq(transactions.tenantId, session.user.tenantId)));
-
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await (db.insert(transactionStatusHistory) as any).values({
+  const history = {
     transactionId: id,
     tenantId:      session.user.tenantId,
     fromStatus:    txn.status,
     toStatus:      newStatus,
     reason,
     performedBy:   session.user.id,
-  });
+  };
+  const scope = and(eq(transactions.id, id), eq(transactions.tenantId, session.user.tenantId));
+
+  if (!fineract) {
+    await db.update(transactions).set(updateFields).where(scope);
+    await db.insert(transactionStatusHistory).values(history);
+  } else if (!settleInternal) {
+    const changed = await db.transaction(async (tx) => {
+      const [claim] = await tx.update(transactions).set(updateFields)
+        .where(and(scope, eq(transactions.status, txn.status)));
+      if (claim.affectedRows !== 1) return false;
+      await tx.insert(transactionStatusHistory).values(history);
+      await enqueuePaymentOutcome(txn, newStatus, reason, tx);
+      return true;
+    });
+    if (!changed) return err("The transaction status has changed.", 409);
+  }
 
   const auditAction = (
     action === "hold"    ? "transaction.held"      :

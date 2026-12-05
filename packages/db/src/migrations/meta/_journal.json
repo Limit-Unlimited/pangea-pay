@@ -183,6 +183,13 @@
       "when": 1796144222329,
       "tag": "0025_amazing_tombstone",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "5",
+      "when": 1796211437354,
+      "tag": "0026_parallel_gauntlet",
+      "breakpoints": true
     }
   ]
 }

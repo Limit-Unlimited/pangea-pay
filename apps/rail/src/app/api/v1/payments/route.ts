@@ -1,7 +1,8 @@
+import { authoriseLedgerPayment, ledgerPaymentFee, LEDGER_AUTHORISING, usesFineract, validate } from "@pangea/ledger";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { nextReference, db, customers, beneficiaries, fxQuotes, transactions, transactionStatusHistory } from "@pangea/db";
-import { eq, and, gt, sql } from "drizzle-orm";
+import { nextReference, db, accounts, customers, beneficiaries, fxQuotes, transactions, transactionStatusHistory } from "@pangea/db";
+import { eq, and, asc, gt, sql } from "drizzle-orm";
 import { checkPaymentScreening } from "@pangea/sanctions";
 import { requireAuth, type RailContext } from "@/lib/auth";
 import { withIdempotency } from "@/lib/idempotency";
@@ -82,6 +83,21 @@ async function createPayment(ctx: RailContext, body: unknown) {
     return NextResponse.json({ error: "Beneficiary is not active" }, { status: 422 });
   }
 
+  const fineract = await usesFineract(ctx.tenantId);
+  let fundingAccountId: string | undefined;
+  if (fineract) {
+    if (beneficiary.tenantId !== ctx.tenantId) return NextResponse.json({ error: "Beneficiary not found" }, { status: 404 });
+    if (!validate(String(d.sendAmount))) {
+      return NextResponse.json({ error: "Enter an amount with at most four decimal places." }, { status: 422 });
+    }
+    const [account] = await db.select({ id: accounts.id }).from(accounts).where(and(
+      eq(accounts.tenantId, ctx.tenantId), eq(accounts.customerId, customer.id),
+      eq(accounts.currency, d.sendCurrency.toUpperCase()), eq(accounts.status, "active"),
+    )).orderBy(asc(accounts.createdAt), asc(accounts.id)).limit(1);
+    if (!account) return NextResponse.json({ error: "No active account in the send currency" }, { status: 422 });
+    fundingAccountId = account.id;
+  }
+
   let quote: typeof fxQuotes.$inferSelect | undefined;
   if (d.quoteId) {
     const [row] = await db
@@ -144,6 +160,7 @@ async function createPayment(ctx: RailContext, body: unknown) {
   const screening = await checkPaymentScreening({ tenantId: ctx.tenantId, customerId: customer.id, beneficiaryId: d.beneficiaryId });
   const initialStatus = screening.clear ? "pending" : "on_hold";
 
+  const paymentFee = fineract ? ledgerPaymentFee(String(d.sendAmount), quote?.fee) : String(parseFloat(fee.toFixed(4)));
   const created = await db.transaction(async (tx) => {
     if (quote) {
       const [result] = await tx.update(fxQuotes).set({ status: "used" }).where(and(
@@ -161,9 +178,10 @@ async function createPayment(ctx: RailContext, body: unknown) {
       customerId:      customer.id,
       referenceNumber,
       type:            "send",
-      status:          initialStatus,
-      holdReason:      screening.holdReason,
-      heldAt:          screening.clear ? null : new Date(),
+      status:          fineract ? "on_hold" : initialStatus,
+      holdReason:      fineract ? LEDGER_AUTHORISING : screening.holdReason,
+      heldAt:          !fineract && !screening.clear ? new Date() : null,
+      ...(fundingAccountId ? { fromAccountId: fundingAccountId } : {}),
       beneficiaryId:   d.beneficiaryId,
       sendAmount:      quote?.sendAmount ?? String(d.sendAmount),
       sendCurrency:    d.sendCurrency.toUpperCase(),
@@ -171,7 +189,7 @@ async function createPayment(ctx: RailContext, body: unknown) {
       receiveCurrency: receiveCurrency?.toUpperCase() ?? null,
       fxRate:          fxRate !== null ? String(fxRate) : null,
       fxQuoteId:       d.quoteId ?? null,
-      fee:             String(parseFloat(fee.toFixed(4))),
+      fee:             paymentFee,
       feeCurrency:     d.sendCurrency.toUpperCase(),
       payoutMethod:    "bank_transfer",
       purposeCode:     d.purposeCode ?? null,
@@ -188,7 +206,7 @@ async function createPayment(ctx: RailContext, body: unknown) {
       transactionId: txnId,
       tenantId:      ctx.tenantId,
       fromStatus:    null,
-      toStatus:      initialStatus,
+      toStatus:      fineract ? "on_hold" : initialStatus,
       reason:        screening.clear ? "Payment submitted via Rail API" : `Payment submitted via Rail API. ${screening.holdReason}`,
       performedBy:   null,
     });
@@ -196,6 +214,15 @@ async function createPayment(ctx: RailContext, body: unknown) {
     return txnId;
   });
   if (!created) return NextResponse.json({ error: "This quote has already been used or has expired." }, { status: 422 });
+
+  if (fundingAccountId) {
+    const failure = await authoriseLedgerPayment({
+      tenantId: ctx.tenantId, transactionId: txnId, accountId: fundingAccountId, referenceNumber,
+      sendAmount: quote?.sendAmount ?? String(d.sendAmount), fee: paymentFee, currency: d.sendCurrency.toUpperCase(),
+      status: initialStatus, holdReason: screening.holdReason, historyReason: "Payment submitted via Rail API",
+    });
+    if (failure) return NextResponse.json({ error: failure.message }, { status: failure.status });
+  }
 
   // Queue webhook
   queueWebhookForAll(ctx.tenantId, "payment.submitted", txnId, {

@@ -1,3 +1,4 @@
+import { enqueue, usesFineract } from "@pangea/ledger";
 import { randomUUID } from "crypto";
 import { and, eq } from "drizzle-orm";
 import type { Session } from "next-auth";
@@ -125,17 +126,20 @@ export async function decideBalanceChange(req: Request, id: string, status: Deci
       if (!account || account.status !== "active") throw new DecisionError("Account must be active to change its balance.");
       if (account.currency !== request.currency) throw new DecisionError("The account currency has changed.");
 
+      const fineract = await usesFineract(tenantId, tx);
       const amount = balanceUnits(request.amount);
-      const available = balanceUnits(account.availableBalance);
-      const delta = request.direction === "credit" ? amount : -amount;
-      if (request.direction === "debit" && amount > available) {
-        throw new DecisionError("Debit amount exceeds available balance.");
+      let balances;
+      if (!fineract) {
+        const available = balanceUnits(account.availableBalance);
+        const delta = request.direction === "credit" ? amount : -amount;
+        if (request.direction === "debit" && amount > available) {
+          throw new DecisionError("Debit amount exceeds available balance.");
+        }
+        balances = {
+          currentBalance: formatBalance(balanceUnits(account.currentBalance) + delta),
+          availableBalance: formatBalance(available + delta),
+        };
       }
-
-      const balances = {
-        currentBalance: formatBalance(balanceUnits(account.currentBalance) + delta),
-        availableBalance: formatBalance(available + delta),
-      };
 
       if (request.kind === "fund") {
         if (!request.nostroAccountId || !request.valueDate || request.direction !== "credit") {
@@ -165,7 +169,17 @@ export async function decideBalanceChange(req: Request, id: string, status: Deci
         await tx.update(nostroAccounts).set({ bookBalance: runningBalance }).where(nostroScope);
       }
 
-      await tx.update(accounts).set(balances).where(accountScope);
+      if (balances) {
+        await tx.update(accounts).set(balances).where(accountScope);
+      } else {
+        const operation = {
+          tenantId, accountId: account.id, operationId: id,
+          amount: { amount: request.amount, currency: request.currency },
+          note: request.reason,
+        };
+        if (request.kind === "fund") await enqueue("fund", operation, `${id}:fund`, tx);
+        else await enqueue("adjust", { ...operation, direction: request.direction }, `${id}:adjust`, tx);
+      }
       await writeAuditLog({
         ...audit,
         action: "account.balance_adjusted",

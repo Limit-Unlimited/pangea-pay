@@ -1,6 +1,7 @@
 import NextAuth from "next-auth";
 import { authConfig } from "./auth.config";
 import { NextResponse } from "next/server";
+import { hasLedgerCronSecret, LEDGER_OUTBOX_PATH } from "./lib/auth/ledger-cron";
 
 // ---------------------------------------------------------------------------
 // In-process IP rate limiter (edge-compatible)
@@ -33,6 +34,9 @@ const { auth } = NextAuth(authConfig);
 
 export default auth((req) => {
   const { nextUrl } = req;
+  if (req.method === "POST" && nextUrl.pathname === LEDGER_OUTBOX_PATH && hasLedgerCronSecret(req.headers)) {
+    return NextResponse.next();
+  }
   const session = req.auth;
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
 

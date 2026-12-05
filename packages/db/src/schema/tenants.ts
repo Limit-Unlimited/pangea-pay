@@ -18,6 +18,8 @@ export const tenants = mysqlTable("tenants", {
   region:      varchar("region", { length: 100 }),
   goLiveDate:  timestamp("go_live_date"),
   notes:       text("notes"),
+  ledgerProvider: mysqlEnum("ledger_provider", ["none", "fineract"]).notNull().default("none"),
+  fineractTenantIdentifier: varchar("fineract_tenant_identifier", { length: 100 }),
   createdAt:   timestamp("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   updatedAt:   timestamp("updated_at").notNull().default(sql`CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`),
 });

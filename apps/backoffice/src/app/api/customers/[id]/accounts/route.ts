@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { enqueue, usesFineract } from "@pangea/ledger";
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq, and, desc } from "drizzle-orm";
@@ -81,7 +83,25 @@ export async function POST(req: NextRequest, { params }: Params) {
     createdBy:        session.user.id,
   };
 
-  await (db.insert(accounts) as any).values(newAccount);
+  if (await usesFineract(newAccount.tenantId)) {
+    const accountId = randomUUID();
+    const profile = await db.query.customers.findFirst({
+      where: and(eq(customers.id, id), eq(customers.tenantId, newAccount.tenantId)),
+    });
+    if (!profile) return err("Customer not found", 404);
+    const customerName = profile.legalEntityName
+      || [profile.firstName, profile.lastName].filter(Boolean).join(" ")
+      || profile.customerRef;
+    await db.transaction(async (tx) => {
+      await tx.insert(accounts).values({ ...newAccount, id: accountId, openDate: new Date(newAccount.openDate) });
+      await enqueue("openWallet", {
+        tenantId: newAccount.tenantId, accountId, customerId: id, customerName, currency: newAccount.currency,
+      }, `${accountId}:open`, tx);
+    });
+  } else {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await (db.insert(accounts) as any).values(newAccount);
+  }
 
   const [created] = await db
     .select()

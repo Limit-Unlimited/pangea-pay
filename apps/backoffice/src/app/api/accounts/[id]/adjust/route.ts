@@ -1,3 +1,4 @@
+import { usesFineract } from "@pangea/ledger";
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq, and } from "drizzle-orm";
@@ -39,7 +40,8 @@ export async function POST(
 
   const { amount, direction, reason } = parsed.data;
 
-  if (direction === "debit" && balanceUnits(amount) > balanceUnits(account.availableBalance)) {
+  if (direction === "debit" && balanceUnits(amount) > balanceUnits(account.availableBalance)
+      && !await usesFineract(session.user.tenantId)) {
     return err("Debit amount exceeds available balance", 422);
   }
 

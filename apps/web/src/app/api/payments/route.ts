@@ -1,3 +1,4 @@
+import { authoriseLedgerPayment, ledgerPaymentFee, LEDGER_AUTHORISING, usesFineract, validate } from "@pangea/ledger";
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import { eq, and, gt, sql } from "drizzle-orm";
@@ -21,12 +22,12 @@ const schema = z.object({
 });
 
 // POST /api/payments — initiate a payment
-/** Records a payment created on hold for sanctions screening, with its first status entry. */
+/** Records an internal payment on hold with its first status entry. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function recordHeldPayment(tx: Pick<Database, "insert">, values: Record<string, any>, holdReason: string): Promise<string> {
+async function recordHeldPayment(tx: Pick<Database, "insert">, values: Record<string, any>, holdReason: string, authorising = false): Promise<string> {
   const id = randomUUID();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  await (tx.insert(transactions) as any).values({ ...values, id, status: "on_hold", holdReason, heldAt: new Date() });
+  await (tx.insert(transactions) as any).values({ ...values, id, status: "on_hold", holdReason, heldAt: authorising ? null : new Date() });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   await (tx.insert(transactionStatusHistory) as any).values({
     transactionId: id,
@@ -101,8 +102,15 @@ export async function POST(req: NextRequest) {
   if (beneficiary.status !== "active") return err("This beneficiary is not available", 422);
 
   // Sufficient balance check
-  const available = parseFloat(fromAccount.availableBalance ?? "0");
-  if (d.sendAmount > available) return err("Insufficient available balance", 422);
+  const fineract = await usesFineract(webUser.tenantId);
+  if (!fineract) {
+    const available = parseFloat(fromAccount.availableBalance ?? "0");
+    if (d.sendAmount > available) return err("Insufficient available balance", 422);
+  } else if (fromAccount.tenantId !== webUser.tenantId || beneficiary.tenantId !== webUser.tenantId) {
+    return err("Account or beneficiary not found", 404);
+  } else if (!validate(String(d.sendAmount))) {
+    return err("Enter an amount with at most four decimal places.", 422);
+  }
 
   let quote: typeof fxQuotes.$inferSelect | undefined;
   if (d.quoteId) {
@@ -147,12 +155,15 @@ export async function POST(req: NextRequest) {
     const referenceNumber = await nextReference("TXN");
     const providerRef     = `INT-${referenceNumber.replace("TXN-", "")}`;
 
+    if (fineract && toAccount.tenantId !== webUser.tenantId) return err("Destination account not found", 404);
+    if (fineract && toAccount.id === fromAccount.id) return err("Select a different destination account.", 422);
+
     const transactionId = await db.transaction(async (tx) => {
       if (quote && !(await claimQuote(tx, quote.id))) return null;
 
-      // Held: record the transfer without moving money. Releasing it in the
-      // Backoffice settles it then.
-      if (held) {
+      // A legacy held transfer moves funds on release. A Fineract transfer
+      // waits here until the synchronous ledger authorisation finishes.
+      if (held || fineract) {
         const heldId = await recordHeldPayment(tx, {
           tenantId:        webUser.tenantId,
           customerId,
@@ -173,7 +184,7 @@ export async function POST(req: NextRequest) {
           customerRef:     d.customerRef ?? null,
           providerRef,
           providerName:    "pangea_internal",
-        }, screening.holdReason!);
+        }, fineract ? LEDGER_AUTHORISING : screening.holdReason!, fineract);
         return heldId;
       }
 
@@ -239,6 +250,16 @@ export async function POST(req: NextRequest) {
       return created.id;
     });
     if (!transactionId) return err("This quote has already been used or has expired.", 422);
+    if (fineract) {
+      const failure = await authoriseLedgerPayment({
+        tenantId: webUser.tenantId, transactionId, accountId: fromAccount.id, referenceNumber,
+        sendAmount: quote?.sendAmount ?? String(d.sendAmount), fee: "0", currency: fromAccount.currency,
+        status: held ? "on_hold" : "completed", holdReason: screening.holdReason,
+        historyReason: held ? screening.holdReason! : "Internal Pangea transfer settled",
+        toAccountId: held ? undefined : destinationAccountId,
+      });
+      if (failure) return err(failure.message, failure.status);
+    }
     return ok({ referenceNumber, transactionId, providerRef }, 201);
   }
   // ── End internal transfer ────────────────────────────────────────────────
@@ -263,6 +284,8 @@ export async function POST(req: NextRequest) {
   const referenceNumber = await nextReference("TXN");
   const providerRef     = `MOCK-${referenceNumber.replace("TXN-", "")}`;
 
+  const paymentFee = fineract ? ledgerPaymentFee(String(d.sendAmount), quote?.fee) : String(parseFloat(fee.toFixed(4)));
+  const initialStatus = held ? "on_hold" : "pending";
   const transactionId = await db.transaction(async (tx) => {
     if (quote && !(await claimQuote(tx, quote.id))) return null;
 
@@ -272,9 +295,9 @@ export async function POST(req: NextRequest) {
       customerId,
       referenceNumber,
       type:            "send",
-      status:          held ? "on_hold" : "pending",
-      holdReason:      screening.holdReason,
-      heldAt:          held ? new Date() : null,
+      status:          fineract ? "on_hold" : initialStatus,
+      holdReason:      fineract ? LEDGER_AUTHORISING : screening.holdReason,
+      heldAt:          held && !fineract ? new Date() : null,
       fromAccountId:   d.fromAccountId,
       beneficiaryId:   d.beneficiaryId,
       sendAmount:      quote?.sendAmount ?? String(d.sendAmount),
@@ -283,7 +306,7 @@ export async function POST(req: NextRequest) {
       receiveCurrency: receiveCurrency?.toUpperCase() ?? null,
       fxRate:          fxRate !== null ? String(fxRate) : null,
       fxQuoteId:       d.quoteId ?? null,
-      fee:             String(parseFloat(fee.toFixed(4))),
+      fee:             paymentFee,
       feeCurrency:     d.sendCurrency.toUpperCase(),
       payoutMethod:    "bank_transfer",
       purposeCode:     d.purposeCode ?? null,
@@ -305,7 +328,7 @@ export async function POST(req: NextRequest) {
       transactionId: created.id,
       tenantId:      webUser.tenantId,
       fromStatus:    null,
-      toStatus:      held ? "on_hold" : "pending",
+      toStatus:      fineract ? "on_hold" : initialStatus,
       reason:        held ? `Payment initiated by customer. ${screening.holdReason}` : "Payment initiated by customer",
       performedBy:   null,
     });
@@ -313,6 +336,15 @@ export async function POST(req: NextRequest) {
     return created.id;
   });
   if (!transactionId) return err("This quote has already been used or has expired.", 422);
+
+  if (fineract) {
+    const failure = await authoriseLedgerPayment({
+      tenantId: webUser.tenantId, transactionId, accountId: fromAccount.id, referenceNumber,
+      sendAmount: quote?.sendAmount ?? String(d.sendAmount), fee: paymentFee, currency: fromAccount.currency,
+      status: initialStatus, holdReason: screening.holdReason, historyReason: "Payment initiated by customer",
+    });
+    if (failure) return err(failure.message, failure.status);
+  }
 
   // Send payment submitted notification (non-blocking)
   const userEmail = webUser.email ?? customer?.email;
