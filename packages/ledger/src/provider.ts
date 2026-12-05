@@ -35,6 +35,11 @@ function savingsProducts(): Record<string, number> {
   }));
 }
 
+/** Currencies with a Fineract wallet product configured, for validating new wallet accounts. */
+export function fineractWalletCurrencies(): string[] {
+  return Object.keys(savingsProducts());
+}
+
 export async function getLedgerForTenant(tenantId: string): Promise<Ledger | null> {
   const tenant = await db.query.tenants.findFirst({ where: eq(tenants.id, tenantId) });
   if (!tenant) throw new Error("Unknown ledger tenant");
