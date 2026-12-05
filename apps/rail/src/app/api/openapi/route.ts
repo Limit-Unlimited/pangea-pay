@@ -191,7 +191,7 @@ export async function GET() {
                     access_token: "pgn_at_9f8c2e1b4a7d4f5e9c0b1a2d3e4f5a6b",
                     token_type: "Bearer",
                     expires_in: 3600,
-                    scope: "quotes:read payments:write payments:read customers:read beneficiaries:read beneficiaries:write",
+                    scope: "quotes:read payments:write payments:read customers:read customers:write beneficiaries:read beneficiaries:write",
                   },
                 },
               },
@@ -203,6 +203,103 @@ export async function GET() {
             "401": {
               description: "Invalid client credentials",
               content: { "application/json": { schema: { $ref: "#/components/schemas/Error" }, example: { error: "invalid_client" } } },
+            },
+          },
+        },
+      },
+
+      "/v1/customers": {
+        post: {
+          summary: "Create a customer and wallet",
+          description: "Requires the customers:write scope. Customer onboarding and the wallet start pending staff approval.",
+          tags: ["Customers"],
+          parameters: [{ in: "header", name: "Idempotency-Key", description: "Use the same key and body to retry a request within 24 hours.", schema: { type: "string" } }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["type"],
+                  oneOf: [
+                    { properties: { type: { const: "individual" } }, required: ["firstName", "lastName", "nationality", "countryOfResidence"] },
+                    { properties: { type: { const: "business" } }, required: ["legalEntityName", "registrationNumber", "incorporationCountry"] },
+                  ],
+                  properties: {
+                    type: { type: "string", enum: ["individual", "business"] },
+                    firstName: { type: "string", minLength: 1, maxLength: 100 },
+                    lastName: { type: "string", minLength: 1, maxLength: 100 },
+                    dateOfBirth: { type: "string", format: "date" },
+                    nationality: { type: "string", pattern: "^[A-Za-z]{2}$" },
+                    countryOfResidence: { type: "string", pattern: "^[A-Za-z]{2}$" },
+                    legalEntityName: { type: "string", minLength: 1, maxLength: 255 },
+                    tradingName: { type: "string", maxLength: 255 },
+                    registrationNumber: { type: "string", minLength: 1, maxLength: 100 },
+                    incorporationCountry: { type: "string", pattern: "^[A-Za-z]{2}$" },
+                    email: { type: "string", format: "email", maxLength: 255 },
+                    phone: { type: "string", maxLength: 30 },
+                    country: { type: "string", pattern: "^[A-Za-z]{2}$" },
+                    city: { type: "string", maxLength: 100 },
+                    externalRef: { type: "string", maxLength: 100, description: "Your own reference for the customer. Recorded in the audit trail; not returned or searchable yet." },
+                    currency: { type: "string", pattern: "^[A-Za-z]{3}$", default: "GBP", description: "ISO 4217 wallet currency." },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": {
+              description: "Customer and wallet created",
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    required: ["data"],
+                    properties: {
+                      data: {
+                        type: "object",
+                        required: ["id", "customerRef", "onboardingStatus", "account"],
+                        properties: {
+                          id: { type: "string", format: "uuid" },
+                          customerRef: { type: "string", example: "CUST-000001" },
+                          onboardingStatus: { type: "string", const: "pending" },
+                          account: {
+                            type: "object",
+                            required: ["id", "accountNumber", "currency", "status"],
+                            properties: {
+                              id: { type: "string", format: "uuid" },
+                              accountNumber: { type: "string", example: "ACC-000001" },
+                              currency: { type: "string", example: "GBP" },
+                              status: { type: "string", const: "pending" },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            "400": {
+              description: "Invalid request",
+              content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+            },
+            "401": { $ref: "#/components/responses/Unauthorized" },
+            "403": {
+              description: "Insufficient scope",
+              content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+            },
+            "409": {
+              description: "A request with this idempotency key is still being processed",
+              content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+            },
+            "422": {
+              description: "The idempotency key was already used with a different request body",
+              content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+            },
+            "429": {
+              description: "Rate limit exceeded",
+              content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
             },
           },
         },
