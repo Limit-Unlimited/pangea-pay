@@ -95,7 +95,7 @@ describe("payment ledger routing", () => {
     expect(mocks.insert).not.toHaveBeenCalledWith(ledgerOutbox);
   });
 
-  it.each([true, false])("reserves amount and fee even when screening clearance is %s", async (clear) => {
+  it.each([true, false])("reserves the fee-inclusive send amount even when screening clearance is %s", async (clear) => {
     mocks.tenant.mockResolvedValue({ ledgerProvider: "fineract" });
     account.availableBalance = "0";
     mocks.screening.mockResolvedValue({ clear, holdReason: clear ? null : "Screening required" });
@@ -103,7 +103,7 @@ describe("payment ledger routing", () => {
     expect((await POST(request())).status).toBe(201);
     expect(mocks.reserve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       tenantId: "tenant", accountId: fromAccountId,
-      amount: { amount: "50.7500", currency: "GBP" }, reason: "Payment TXN-000001",
+      amount: { amount: "50.0000", currency: "GBP" }, reason: "Payment TXN-000001",
     }));
     expect(set).toHaveBeenCalledWith(expect.objectContaining({ status: clear ? "pending" : "on_hold" }));
     expect(set).toHaveBeenCalledWith({ currentBalance: "100", availableBalance: "49.25", reservedBalance: "50.75" });

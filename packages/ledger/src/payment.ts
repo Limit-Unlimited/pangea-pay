@@ -1,7 +1,7 @@
 import { db, transactions, transactionStatusHistory } from "@pangea/db";
 import { and, eq, isNull } from "drizzle-orm";
 import { refreshLedgerBalance } from "./balance-cache";
-import { add, format, parse } from "./decimal";
+import { compare, format, parse, sub } from "./decimal";
 import { FineractError } from "./fineract/client";
 import { getLedgerForTenant } from "./provider";
 import { enqueue } from "./outbox";
@@ -26,13 +26,17 @@ type Payment = {
 export async function authoriseLedgerPayment(payment: Payment): Promise<{ message: string; status: 422 | 503 } | null> {
   const { tenantId, transactionId, accountId, referenceNumber, currency, toAccountId } = payment;
   const input = { tenantId, transactionId, accountId };
+  // Quotes show the fee inside the send amount ("You send 100, fee 1.50, recipient gets 98.50
+  // converted"), so the customer's wallet is debited the send amount only: principal plus fee.
   const reserve = toAccountId ? undefined : {
-    amount: { amount: add(payment.sendAmount, payment.fee), currency }, reason: `Payment ${referenceNumber}`,
+    amount: { amount: format(parse(payment.sendAmount)), currency }, reason: `Payment ${referenceNumber}`,
   };
   let reserveAttempted = false;
   let authorisedLedger: Ledger | undefined;
   let failure: { message: string; status: 422 | 503 } | null = null;
-  try {
+  if (!toAccountId && compare(payment.fee, payment.sendAmount) >= 0) {
+    failure = { message: "Amount is too small to cover the fee", status: 422 };
+  } else try {
     const ledger = await getLedgerForTenant(tenantId);
     if (!ledger) throw new Error("Ledger is unavailable");
     if (toAccountId) {
@@ -98,7 +102,8 @@ export async function enqueuePaymentOutcome(
   if (status === "completed") {
     await enqueue("settle", {
       ...input,
-      principal: { amount: txn.sendAmount, currency: txn.sendCurrency },
+      // The fee is inside the send amount, so the payout principal is the remainder.
+      principal: { amount: sub(txn.sendAmount, txn.fee), currency: txn.sendCurrency },
       fee: { amount: txn.fee, currency: txn.sendCurrency },
     }, `${txn.id}:settle`, tx);
   } else {
