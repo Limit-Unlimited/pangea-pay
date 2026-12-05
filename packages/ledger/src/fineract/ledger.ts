@@ -15,7 +15,7 @@ export interface FineractLedgerConfig {
 
 type Wallet = typeof ledgerWallets.$inferSelect;
 type Hold = typeof ledgerHolds.$inferSelect;
-type ResourceIds = { resourceId?: number; savingsId?: number; clientId?: number; entityId?: number };
+type ResourceIds = { resourceId?: number; savingsId?: number; clientId?: number };
 type BalanceFields = {
   accountBalance?: string | number;
   savingsAmountOnHold?: string | number;
@@ -47,7 +47,9 @@ function balanceDecimal(value: string | number | undefined): string {
   if (value === undefined || (typeof value === "number" && Math.abs(value) >= 2 ** 39)) {
     throw new Error("Missing or imprecise Fineract balance");
   }
-  return format(parse(String(value)));
+  // Fineract writes amounts with six decimal places (1000.000000). Drop trailing zeros beyond four
+  // places; any other digit there would be a sub-unit amount, which parse() still rejects.
+  return format(parse(String(value).replace(/^(-?\d+\.\d{4})0+$/, "$1")));
 }
 
 export class FineractLedger implements Ledger {
@@ -112,7 +114,8 @@ export class FineractLedger implements Ledger {
         ...dateOptions, transactionAmount: amount.amount, reasonForBlock: reason,
       }, `${transactionId}:reserve`,
     );
-    const fineractHoldId = resourceId(result?.entityId);
+    // Fineract 1.16.1 returns the hold transaction ID as resourceId: {officeId, clientId, savingsId, resourceId}.
+    const fineractHoldId = resourceId(result?.resourceId);
     await db.insert(ledgerHolds).values({
       tenantId, transactionId, accountId, fineractHoldId, amount: amount.amount, currency: amount.currency, status: "held",
     }).onDuplicateKeyUpdate({ set: { transactionId } });
