@@ -71,7 +71,7 @@ describe("payment status ledger routing", () => {
     expect(mocks.insert).not.toHaveBeenCalledWith(ledgerOutbox);
   });
 
-  it("enqueues settlement with separate principal and fee on completion", async () => {
+  it("enqueues settlement with the fee taken out of the send amount on completion", async () => {
     mocks.tenant.mockResolvedValue({ ledgerProvider: "fineract" });
     expect((await decide("complete", "processing")).status).toBe(200);
     expect(mocks.transaction).toHaveBeenCalledOnce();
@@ -80,7 +80,7 @@ describe("payment status ledger routing", () => {
       tenantId: "tenant", operation: "settle", idempotencyKey: "payment:settle",
       payload: {
         tenantId: "tenant", transactionId: "payment", accountId: "source",
-        principal: { amount: "100.0025", currency: "GBP" }, fee: { amount: "1.5000", currency: "GBP" },
+        principal: { amount: "98.5025", currency: "GBP" }, fee: { amount: "1.5000", currency: "GBP" },
       },
     });
   });

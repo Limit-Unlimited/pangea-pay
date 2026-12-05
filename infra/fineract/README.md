@@ -58,6 +58,23 @@ FINERACT_USERNAME=mifos FINERACT_PASSWORD=password pnpm --filter @pangea/ledger 
 The trial creates a separate "Fineract Trial" tenant in the Pangea Pay database and checks wallet
 opening, funding, reserve, settlement, release, an overdraw refusal, a transfer and retries of each.
 
+## Through the apps
+
+After the trial, provision staff for the trial tenant and seed a customer:
+
+```bash
+SEED_TENANT_SLUG=fineract-trial SEED_TENANT_NAME="Fineract Trial" \
+  SEED_TENANT_ADMIN_EMAIL=trial-admin@pangea.local SEED_TENANT_ADMIN_PASSWORD='TrialAdmin123!' \
+  pnpm --filter @pangea/db db:seed-tenant
+FINERACT_USERNAME=mifos FINERACT_PASSWORD=password pnpm --filter @pangea/ledger demo-seed
+```
+
+Add the `FINERACT_*` settings from `bootstrap.py`, with `FINERACT_USERNAME` and `FINERACT_PASSWORD`,
+to `apps/web/.env.local` and `apps/backoffice/.env.local`, and restart the apps. Sign in to the Web
+app as `trial.customer@pangea.local` / `Customer123!` and send money: the payment is held in
+Fineract. Complete or fail it in the Backoffice as `trial-admin@pangea.local`, then process the
+ledger queue (`POST /api/ledger/outbox/process`) to settle or release it.
+
 ## Stop or reset
 
 ```bash
