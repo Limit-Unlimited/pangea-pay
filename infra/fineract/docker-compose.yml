@@ -1,0 +1,90 @@
+# Local Fineract stack for development and trials only. Not for production.
+#
+#   docker compose -f infra/fineract/docker-compose.yml up -d
+#
+# Fineract API:   http://localhost:8080/fineract-provider/api/v1
+# Admin console:  http://localhost:4200
+# Default login:  mifos / password  (change it in any shared environment)
+
+name: pangea-fineract
+
+services:
+  fineract-db:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${FINERACT_DB_PASSWORD:-localdev}
+    volumes:
+      - ./mysql/server_collation.cnf:/etc/mysql/conf.d/server_collation.cnf:ro
+      - ./mysql/01-databases.sql:/docker-entrypoint-initdb.d/01-databases.sql:ro
+      - fineract-db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$${MYSQL_ROOT_PASSWORD}"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+    # No host port: the database is reachable only by Fineract, so it does not
+    # clash with the Pangea Pay MySQL server on 3306.
+
+  fineract:
+    # Apache publishes no 1.16.1 image, so the release WAR runs in Tomcat, as in Apache's own
+    # docker-compose-war-test.yml. Run ./fetch-release.sh first to download and verify the WAR
+    # and the MySQL driver (not bundled for licensing reasons) into .dist/.
+    image: tomcat:10.1.59-jdk25-temurin
+    restart: unless-stopped
+    depends_on:
+      fineract-db:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./.dist/fineract-provider.war:/usr/local/tomcat/webapps/fineract-provider.war:ro
+      - ./.dist/mysql-connector-j-9.1.0.jar:/usr/local/tomcat/lib/mysql-connector-j-9.1.0.jar:ro
+    tmpfs:
+      - /tmp:rw,nosuid,size=256m
+    environment:
+      FINERACT_NODE_ID: "1"
+      FINERACT_SERVER_SSL_ENABLED: "false"
+      FINERACT_HIKARI_DRIVER_SOURCE_CLASS_NAME: com.mysql.cj.jdbc.Driver
+      FINERACT_HIKARI_JDBC_URL: jdbc:mysql://fineract-db:3306/fineract_tenants
+      FINERACT_HIKARI_USERNAME: root
+      FINERACT_HIKARI_PASSWORD: ${FINERACT_DB_PASSWORD:-localdev}
+      FINERACT_HIKARI_MINIMUM_IDLE: "3"
+      FINERACT_HIKARI_MAXIMUM_POOL_SIZE: "10"
+      FINERACT_DEFAULT_TENANTDB_HOSTNAME: fineract-db
+      FINERACT_DEFAULT_TENANTDB_PORT: "3306"
+      FINERACT_DEFAULT_TENANTDB_UID: root
+      FINERACT_DEFAULT_TENANTDB_PWD: ${FINERACT_DB_PASSWORD:-localdev}
+      FINERACT_DEFAULT_TENANTDB_CONN_PARAMS: ""
+      FINERACT_DEFAULT_TENANTDB_TIMEZONE: Europe/London
+      FINERACT_DEFAULT_TENANTDB_IDENTIFIER: default
+      FINERACT_DEFAULT_TENANTDB_NAME: fineract_default
+      FINERACT_DEFAULT_TENANTDB_DESCRIPTION: Local trial tenant
+      FINERACT_DEFAULT_MASTER_PASSWORD: ${FINERACT_MASTER_PASSWORD:-localdev}
+      FINERACT_CONTENT_FILESYSTEM_ROOT_FOLDER: /tmp
+      FINERACT_MANAGEMENT_ENDPOINT_WEB_EXPOSURE_INCLUDE: health,info
+      JAVA_TOOL_OPTIONS: "-Xmx2G -XX:+UseContainerSupport"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8080/fineract-provider/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+
+  web-app:
+    # Only an amd64 image is published for this release; it runs under emulation on Apple silicon.
+    image: openmf/web-app:${WEB_APP_IMAGE_TAG:-1.14}
+    platform: linux/amd64
+    restart: unless-stopped
+    depends_on:
+      - fineract
+    ports:
+      - "4200:80"
+    environment:
+      FINERACT_API_URLS: http://localhost:8080
+      FINERACT_API_URL: http://localhost:8080
+      FINERACT_API_PROVIDER: /fineract-provider/api
+      FINERACT_API_VERSION: /v1
+      FINERACT_PLATFORM_TENANT_IDENTIFIER: default
+
+volumes:
+  fineract-db-data:

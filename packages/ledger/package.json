@@ -7,7 +7,8 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "test": "vitest run"
+    "test": "vitest run",
+    "trial": "tsx scripts/fineract-trial.ts"
   },
   "dependencies": {
     "@pangea/db": "workspace:*",
@@ -16,6 +17,7 @@
   "devDependencies": {
     "@pangea/config": "workspace:*",
     "@types/node": "^20",
+    "tsx": "^4.21.0",
     "typescript": "^5.9.3",
     "vitest": "^5.0.0"
   }
